@@ -272,6 +272,7 @@ def main() -> None:
         logger.warning(f"高考倒计时年份自动滚动失败（忽略）：{e}")
 
     #  3d. 解析显示规则：命中则覆盖时间表/课程表路径并写回 INI
+    #      「单周 / 双周」显示规则需要单双周校准（基础设置页）作为基准
     logger.info("正在解析显示规则...")
     display_rules: DisplayRulesManager = DisplayRulesManager()
 
@@ -281,7 +282,11 @@ def main() -> None:
         timetable_path=theme_manager.timetable_path,
     )
 
-    resolved = display_rules.resolve_for_today(debug_config)
+    resolved = display_rules.resolve_for_today(
+        debug_config,
+        week_parity=theme_manager.week_parity,
+        week_parity_date=theme_manager.week_parity_date,
+    )
     if resolved is not None:
         resolved_timetable, resolved_curriculum = resolved
         curriculum_path: str = resolved_curriculum

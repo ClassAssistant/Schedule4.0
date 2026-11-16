@@ -254,11 +254,11 @@ main_window.backend_signal.connect(
 
 | 页签 | 功能 |
 |------|------|
-| 基本设置 | 主题（三模式 + 自定义主题色取色器）、字体、语言、开机自启 |
+| 基本设置 | 主题（三模式 + 自定义主题色取色器）、字体、语言、开机自启、高考倒计时、单双周校准 |
 | 时间表编辑 | 课时/课间增删改（滚轮时间选择器）、时间表文件新建/加载/切换 |
 | 课程表编辑 | 周一~周日逐格编辑科目（光标闪烁 + 科目按钮点选）、课程表文件管理 |
 | 科目管理 | 科目分类增删改、中英文名编辑、在线翻译（多站点自动择优） |
-| 显示规则 | 按日期区间/每周几切换时间表课程表，支持优先级排序 |
+| 显示规则 | 按日期区间/每周几/单周/双周切换时间表课程表，支持优先级排序 |
 
 修改采用**暂存 + 统一应用**策略：点击「应用修改」后统一持久化，部分修改（字体、语言）需重启生效。
 
@@ -457,7 +457,7 @@ WindowHelper.close_all([time_window, main_window, fullscreen_window, exam_window
 
 ### DisplayRulesManager
 
-显示规则管理器，读写 `Config/Display_Rules.json`，按日期区间 / 每周几自动切换时间表与课程表。
+显示规则管理器，读写 `Config/Display_Rules.json`，按日期区间 / 每周几 / 单周 / 双周自动切换时间表与课程表（单周 / 双周整周生效）。
 
 | 方法 | 参数 | 返回值 | 用途 |
 |------|------|--------|------|
@@ -466,7 +466,7 @@ WindowHelper.close_all([time_window, main_window, fullscreen_window, exam_window
 | `delete_rule(tag)` | `str` | `bool` | 删除规则 |
 | `reorder(ordered_tags)` | `List[str]` | `bool` | 调整规则优先级 |
 | `ensure_default_rule(curriculum_path, timetable_path)` | `str`, `str` | 无 | 无规则时自动创建默认规则（当天起十年） |
-| `resolve_for_today(debug_config=None)` | `Optional[DebugConfig]` | `Optional[Tuple[str, str]]` | 解析今天命中的（timetable, curriculum）路径 |
+| `resolve_for_today(debug_config=None, week_parity=None, week_parity_date=None)` | `Optional[DebugConfig]`, `Optional[str]`, `Optional[str]` | `Optional[Tuple[str, str]]` | 解析今天命中的（timetable, curriculum）路径；单周 / 双周规则按校准值推算 |
 | `persist_resolved_paths(curriculum_path, timetable_path)` | `str`, `str` | 无 | 将命中路径写回 INI |
 
 ### ThemedWidget

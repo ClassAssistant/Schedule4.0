@@ -284,7 +284,7 @@ class ThemeManager:
         # ---- 开机自启动（默认开启，启动时注册到注册表 Run 键）----
         self.autostart: bool = True
 
-        # ---- 单双周校准（事件系统「单周 / 双周」触发类型据此推算）----
+        # ---- 单双周校准（事件系统与显示规则的「单周 / 双周」据此推算）----
         # week_parity      — 校准当周是单周（odd）还是双周（even）
         # week_parity_date — 校准日期锚点（YYYY-MM-DD，空表示尚未校准）
         self.week_parity: str = WEEK_PARITY_ODD
@@ -576,7 +576,7 @@ class ThemeManager:
             logger.error(f"写回 schedule_config.ini 高考年份失败：{e}")
 
     # ================================================================
-    #  单双周校准（事件系统「单周 / 双周」触发类型使用）
+    #  单双周校准（事件系统与显示规则的「单周 / 双周」使用）
     # ================================================================
     def week_parity_for(self, day: Any = None) -> str:
         """
@@ -2465,19 +2465,38 @@ def parse_display_rule(text: str) -> Optional[Tuple]:
     解析显示规则文本，返回结构化结果。
     --------------------------------
     参数：
-        text（str）：规则文本，例如 '每周一'、'每月15日'、
-                     '每年8月17日'、'2026年8月17日到2026年9月17日'
+        text（str）：规则文本，例如 '每周一'、'单周'、'双周'、
+                     '每月15日'、'每年8月17日'、
+                     '2026年8月17日到2026年9月17日'
 
     返回值：
         ('weekly', weekday)        — 每周X，weekday 0=周一..6=周日
+        ('odd_week', None)         — 单周（整个单周都生效）
+        ('even_week', None)        — 双周（整个双周都生效）
+        ('odd_week', weekday)      — 兼容旧写法「单周X」（只在单周内的星期 X 生效）
+        ('even_week', weekday)     — 兼容旧写法「双周X」
         ('monthly', day)           — 每月X日，day 1..31
         ('yearly', month, day)     — 每年X月X日
         ('range', start, end)      — 时间段（date 对象，start != end）
         None                       — 无法解析
+
+    说明：单周 / 双周具体落在哪几周，由主配置文件的 week_parity /
+          week_parity_date（单双周校准，见 ThemeManager.week_parity_for）推算。
     """
     if not text:
         return None
     text = text.strip()
+
+    # 单周 / 双周（整周生效，不限定星期几）
+    m = re.fullmatch(r'(单|双)周', text)
+    if m:
+        return ('odd_week' if m.group(1) == '单' else 'even_week', None)
+
+    # 兼容旧写法：单周X / 双周X（「单周一」「单周周一」均可）
+    m = re.fullmatch(r'(单|双)周(?:周)?([一二三四五六日])', text)
+    if m:
+        kind: str = 'odd_week' if m.group(1) == '单' else 'even_week'
+        return (kind, _WEEKDAY_CN_TO_INT[m.group(2)])
 
     # 每周X
     m = re.fullmatch(r'每周([一二三四五六日])', text)
@@ -2550,7 +2569,7 @@ class DisplayRulesManager:
                    "Config/curriculum/table_2.json"]
       }
       value[0] 优先级（数字越小越优先）
-      value[1] 显示规则文本（每周/每月/每年，或时间段）
+      value[1] 显示规则文本（每周 / 单周 / 双周 / 每月 / 每年，或时间段）
       value[2] 时间表路径
       value[3] 课程表路径
     ---
@@ -2792,13 +2811,45 @@ class DisplayRulesManager:
         return date(today.year - 1, month, d)
 
     @staticmethod
-    def _last_active_date(parsed: Tuple, today: date) -> Optional[date]:
-        """返回某规则在 today 当天或之前最近的生效日期（未来规则返回 None）。"""
+    def _last_active_date(parsed: Tuple, today: date,
+                          week_parity: str = WEEK_PARITY_ODD,
+                          week_parity_date: str = '') -> Optional[date]:
+        """
+        返回某规则在 today 当天或之前最近的生效日期（未来规则返回 None）。
+
+        参数：
+            parsed          （Tuple）：parse_display_rule 的解析结果
+            today           （date）：判定基准日
+            week_parity     （str）：单双周校准值（校准当周的单双周）
+            week_parity_date（str）：单双周校准日期锚点（YYYY-MM-DD，空表示未校准）
+        """
         kind = parsed[0]
         if kind == 'weekly':
             weekday: int = parsed[1]
             delta: int = (today.weekday() - weekday) % 7
             return today - timedelta(days=delta)
+        if kind in ('odd_week', 'even_week'):
+            parity: str = (
+                WEEK_PARITY_ODD if kind == 'odd_week' else WEEK_PARITY_EVEN
+            )
+            target_weekday: Optional[int] = (
+                parsed[1] if len(parsed) > 1 else None
+            )
+            if target_weekday is None:
+                # 整周规则：本周就是目标的单周 / 双周 → 今天生效；
+                # 否则最近一次生效日是上一个目标周的周日（相邻周必然相反）。
+                if week_parity_of_date(
+                        week_parity, week_parity_date, today) == parity:
+                    return today
+                return today - timedelta(days=today.weekday() + 1)
+            # 兼容旧写法「单周X」：先取最近的那个星期几，再校验所在周；
+            # 相邻周的单双周必然相反，因此不匹配时最多回退一周即可。
+            d: date = today - timedelta(
+                days=(today.weekday() - target_weekday) % 7
+            )
+            if week_parity_of_date(week_parity, week_parity_date, d) != parity:
+                d -= timedelta(days=7)
+            return d
         if kind == 'monthly':
             return DisplayRulesManager._last_monthly_date(parsed[1], today)
         if kind == 'yearly':
@@ -2813,19 +2864,48 @@ class DisplayRulesManager:
             return today  # 在区间内
         return None
 
-    def resolve_for_today(self, debug_config=None) -> Optional[Tuple[str, str]]:
+    def _read_week_parity_anchor(self) -> Tuple[str, str]:
+        """
+        从主配置文件读取单双周校准（失败时回退「单周 / 未校准」）。
+
+        返回值：
+            Tuple[str, str]：(week_parity, week_parity_date)
+        """
+        parity: str = WEEK_PARITY_ODD
+        anchor: str = ''
+        try:
+            if os.path.exists(self._ini_path):
+                parser: ConfigParser = ConfigParser()
+                parser.read(self._ini_path, encoding='utf-8')
+                parity = normalize_week_parity(
+                    parser.get('Schedule', 'week_parity',
+                               fallback=WEEK_PARITY_ODD)
+                )
+                anchor = str(
+                    parser.get('Schedule', 'week_parity_date', fallback='') or ''
+                ).strip()
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"读取单双周校准失败，按 单周 / 未校准 处理：{e}")
+        return parity, anchor
+
+    def resolve_for_today(self, debug_config=None,
+                          week_parity: Optional[str] = None,
+                          week_parity_date: Optional[str] = None,
+                          ) -> Optional[Tuple[str, str]]:
         """
         解析当天应使用的显示规则。
         -----------------------
         规则：
-          1. 每周X / 每月X日 / 每年X月X日 在匹配当天时可用；
+          1. 每周X / 单周 / 双周 / 每月X日 / 每年X月X日 在匹配当天时可用；
              时间段规则 start <= today <= end 时可用。
           2. 多条可用 → 取优先级数字最小者。
           3. 无可用 → 向过去查找，取「最近一条刚生效过」的规则。
           4. 仍无 → 返回 None（沿用默认配置，不写回 INI）。
 
         参数：
-            debug_config（DebugConfig | None）：调试配置
+            debug_config    （DebugConfig | None）：调试配置
+            week_parity     （str | None）：单双周校准值；None 时从主配置文件读取
+            week_parity_date（str | None）：单双周校准日期；None 时从主配置文件读取
 
         返回值：
             Optional[Tuple[str, str]]：(timetable_path, curriculum_path)，
@@ -2835,6 +2915,23 @@ class DisplayRulesManager:
         if not rules:
             logger.info("无显示规则，沿用默认配置")
             return None
+
+        parity: str
+        anchor: str
+        if week_parity is None:
+            read_parity, read_anchor = self._read_week_parity_anchor()
+            parity = read_parity
+            anchor = (
+                read_anchor if week_parity_date is None
+                else str(week_parity_date or '').strip()
+            )
+        else:
+            parity = normalize_week_parity(week_parity)
+            anchor = str(week_parity_date or '').strip()
+        logger.info(
+            f"显示规则单双周基准：{week_parity_label(parity)}"
+            f"（校准日期 {anchor or '未校准'}）"
+        )
 
         today: date = self._get_effective_today(debug_config)
         available: List[Tuple[int, str, list]] = []
@@ -2856,7 +2953,9 @@ class DisplayRulesManager:
                 logger.warning(f"显示规则 {tag} 文本无法解析：{rule[1]}")
                 continue
 
-            last: Optional[date] = self._last_active_date(parsed, today)
+            last: Optional[date] = self._last_active_date(
+                parsed, today, parity, anchor
+            )
             if last is None:
                 continue  # 未来规则
             if last == today:

@@ -1012,10 +1012,11 @@ class SettingsWindow(ThemedWidget):
         self._event_scroll_layout: Optional[QVBoxLayout] = None
         self._event_buttons: List[QPushButton] = []
 
-        # 单双周校准卡片引用（KnotLink 页面「事件系统」卡片下方）
+        # 单双周校准卡片引用（基础设置页面底部）
         self._parity_card: Optional[QFrame] = None
         self._parity_switch: Optional[WeekParitySwitch] = None
         self._parity_status: Optional[QLabel] = None
+        self._parity_hint: Optional[QLabel] = None
 
         # KnotLink 信号表格引用（事件新建确认后刷新信号列表时使用）
         self._knotlink_signal_table: Optional[QTableWidget] = None
@@ -1202,7 +1203,7 @@ class SettingsWindow(ThemedWidget):
         self._stack: QStackedWidget = QStackedWidget()
         self._stack.setStyleSheet("background: transparent; border: none;")
 
-        # 页面 0：基础设置（开机自启动 + 字体修改 + 语言切换）
+        # 页面 0：基础设置（开机自启动 + 字体修改 + 语言切换 + 高考倒计时 + 单双周校准）
         self._stack.addWidget(self._create_basic_settings_page())
         # 页面 1：美化（明暗模式 + 主题色）
         self._stack.addWidget(self._create_beautify_page())
@@ -1787,9 +1788,6 @@ class SettingsWindow(ThemedWidget):
         # ---- 事件系统分区 ----
         inner_layout.addWidget(self._build_event_section_card())
 
-        # ---- 单双周校准分区（紧跟在事件系统卡片下方）----
-        inner_layout.addWidget(self._build_week_parity_section_card())
-
         # ---- 接口（openSocket）分区 ----
         inner_layout.addWidget(self._build_knotlink_section_card(
             "接口（openSocket）", interfaces, is_signal=False,
@@ -2080,12 +2078,14 @@ class SettingsWindow(ThemedWidget):
     # ================================================================
     def _build_week_parity_section_card(self) -> QFrame:
         """
-        构建"单双周校准"分区卡片（位于事件系统卡片下方）。
+        构建"单双周校准"分区卡片（位于基础设置页面底部）。
         -------------------------------------------------
         卡片内部：分区标题 + 简短提示 + 左右滑动滑块（单周 / 双周）+ 状态文字。
 
-        用途：事件规则里的「单周 / 双周」需要一个基准 —— 本卡片告诉程序
-        校准当周是单周还是双周，其余周按相隔周数自动推算（相邻周必然相反）。
+        用途：「单周 / 双周」需要一个基准 —— 本卡片告诉程序校准当周是
+        单周还是双周，其余周按相隔周数自动推算（相邻周必然相反）。
+        事件系统的「单周 / 双周」触发类型与显示规则的「单周 / 双周」
+        规则共用这一校准。
 
         保存：拖动 / 点击滑块即写入主配置文件 Config/schedule_config.ini
         的 week_parity 与 week_parity_date（本卡片没有确定/取消按钮）。
@@ -2094,31 +2094,38 @@ class SettingsWindow(ThemedWidget):
         fc: str = self._theme.font_color
 
         card: QFrame = QFrame()
-        card.setObjectName('knotlinkCard')
-        card.setStyleSheet(self._get_knotlink_card_style())
+        card.setStyleSheet(self._get_status_card_style())
         card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)  # type: ignore
         self._parity_card = card
 
         card_layout: QVBoxLayout = QVBoxLayout(card)
-        card_layout.setContentsMargins(20, 14, 20, 16)
-        card_layout.setSpacing(10)
+        card_layout.setContentsMargins(20, 12, 20, 12)
+        card_layout.setSpacing(4)
 
         # ---- 分区标题 ----
         section_title: QLabel = QLabel("单双周校准")
-        section_title.setFont(QFont("Microsoft YaHei", 15, QFont.Bold))  # type: ignore
-        section_title.setStyleSheet(f"color: {fc}; background: transparent;")
+        section_title.setFont(QFont("Microsoft YaHei", 14, QFont.Bold))  # type: ignore
+        section_title.setStyleSheet(
+            f"color: {fc}; background: transparent; border: none;"
+        )
         card_layout.addWidget(section_title)
 
         # ---- 分区提示 ----
         hint: QLabel = QLabel(
-            "告诉程序本周是单周还是双周，用于推算「单周 / 双周」事件在哪几周触发；"
-            "其余周由相隔周数自动推算（相邻周必然相反）。"
+            "告诉程序本周是单周还是双周，用于推算「单周 / 双周」事件与"
+            "显示规则在哪几周生效；其余周由相隔周数自动推算（相邻周必然相反）。"
             "左右拖动或点击滑块切换，改动立即保存到主配置文件。"
         )
-        hint.setFont(QFont("Microsoft YaHei", 10))
-        hint.setStyleSheet(f"color: {fc}; background: transparent; opacity: 0.55;")
+        hint_font: QFont = QFont("Microsoft YaHei", 9)
+        hint_font.setItalic(True)
+        hint.setFont(hint_font)
+        hint.setStyleSheet(
+            f"color: {fc}; background: transparent; border: none; opacity: 0.6;"
+        )
         hint.setWordWrap(True)
         card_layout.addWidget(hint)
+        self._parity_hint = hint
+        card_layout.addSpacing(6)
 
         # ---- 左右滑动滑块 + 状态文字 ----
         self._parity_switch = WeekParitySwitch(
@@ -2132,7 +2139,7 @@ class SettingsWindow(ThemedWidget):
         self._parity_status = QLabel("")
         self._parity_status.setFont(QFont("Microsoft YaHei", 10))
         self._parity_status.setStyleSheet(
-            f"color: {fc}; background: transparent; opacity: 0.70;"
+            f"color: {fc}; background: transparent; border: none; opacity: 0.70;"
         )
         self._parity_status.setWordWrap(True)
 
@@ -2216,17 +2223,22 @@ class SettingsWindow(ThemedWidget):
     def _refresh_parity_theme(self) -> None:
         """主题切换时刷新单双周卡片与滑块配色。"""
         if self._parity_card is not None:
-            self._parity_card.setStyleSheet(self._get_knotlink_card_style())
+            self._parity_card.setStyleSheet(self._get_status_card_style())
         if self._parity_switch is not None:
             self._parity_switch.set_colors(
                 accent=self._parity_accent(),
                 track_color=self._parity_track_color(),
                 dim_color=self._parity_dim_color(),
             )
+        if self._parity_hint is not None:
+            self._parity_hint.setStyleSheet(
+                f"color: {self._theme.font_color}; background: transparent;"
+                f" border: none; opacity: 0.6;"
+            )
         if self._parity_status is not None:
             self._parity_status.setStyleSheet(
                 f"color: {self._theme.font_color}; background: transparent;"
-                f" opacity: 0.70;"
+                f" border: none; opacity: 0.70;"
             )
 
     # ================================================================
@@ -2346,7 +2358,9 @@ class SettingsWindow(ThemedWidget):
         """
         构建"基础设置"页面。
         ------------------
-        目前包含：开机自启动卡片（注册表方式）+ 字体修改卡片 + 语言切换卡片。
+        目前包含：开机自启动卡片（注册表方式）+ 字体修改卡片 + 语言切换卡片
+        + 高考倒计时卡片 + 单双周校准卡片（由 KnotLink 页面迁入）。
+        卡片较多，整体放入滚动区域，小屏下可滚动查看。
         """
         page: QWidget = QWidget()
         page.setStyleSheet("background: transparent;")
@@ -2630,6 +2644,11 @@ class SettingsWindow(ThemedWidget):
         gc_card_layout.addLayout(gc_select_row)
 
         layout.addWidget(self._gk_card)
+
+        # ---- 单双周校准卡片（由 KnotLink 页面迁入基础设置）----
+        # 事件系统的「单周 / 双周」与显示规则的「单周 / 双周」共用本校准基准。
+        layout.addWidget(self._build_week_parity_section_card())
+
         layout.addStretch(1)
 
         # 先设置初始值，再连接信号，避免初始化时触发脏标记
@@ -2639,7 +2658,45 @@ class SettingsWindow(ThemedWidget):
         self._gk_combo.currentIndexChanged.connect(self._on_gk_year_changed)
         self._countdown_switch.toggled.connect(self._on_countdown_toggled)
 
-        return page
+        # ---- 包裹滚动区域：卡片较多，1366×768 等小屏下可滚动查看 ----
+        scroll: QScrollArea = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(page)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # type: ignore
+        scroll.setStyleSheet("""
+            QScrollArea {
+                background: transparent;
+                border: none;
+            }
+            QScrollBar:vertical {
+                background: transparent;
+                width: 8px;
+                margin: 0;
+            }
+            QScrollBar::handle:vertical {
+                background: rgba(128, 128, 128, 0.3);
+                border-radius: 4px;
+                min-height: 30px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: rgba(128, 128, 128, 0.5);
+            }
+            QScrollBar::add-line:vertical,
+            QScrollBar::sub-line:vertical {
+                height: 0px;
+            }
+            QScrollBar::add-page:vertical,
+            QScrollBar::sub-page:vertical {
+                background: transparent;
+            }
+        """)
+        # 启用鼠标拖拽滑动（手指/鼠标按住后拖动即可滚动）
+        QScroller.grabGesture(
+            scroll.viewport(),
+            QScroller.LeftMouseButtonGesture  # type: ignore
+        )
+
+        return scroll
 
     # ================================================================
     #  创建美化页面
@@ -3339,6 +3396,8 @@ class SettingsWindow(ThemedWidget):
         dr_hint: QLabel = QLabel(
             "提示：一年多个作息来回设置很麻烦？那来试试显示规则吧，"
             "可在不同时段使用不同的时间表和课程表。"
+            "规则类型支持每周 / 单周（整周）/ 双周（整周）/ 每月 / 每年 / 时间段，"
+            "其中单周 / 双周按「基础设置 → 单双周校准」推算。"
             "从上到下优先级依次降低；点击规则可编辑，"
             "使用规则左侧的上下键调整优先级。"
         )
@@ -9192,7 +9251,10 @@ class RuleEditDialog(ThemedDialog):
     # RuleEditDialog — 显示规则编辑子窗口
 
     用于新增或编辑一条显示规则：
-      - 规则类型：每周（选星期）/ 每月（选日期）/ 时间段（滚轮选起止日期）
+      - 规则类型：每周（选星期）/ 单周（整周生效，不选星期）/
+        双周（整周生效，不选星期）/ 每月（选日期）/ 时间段（滚轮选起止日期）
+      - 单周 / 双周具体落在哪几周，按「基础设置 → 单双周校准」推算
+        （与事件系统的「单周 / 双周」共用同一校准基准）
       - 时间段起止日期相同时即视为「每年」
       - 时间表 / 课程表文件选择
       - 编辑模式下提供「删除规则」按钮
@@ -9236,21 +9298,34 @@ class RuleEditDialog(ThemedDialog):
         # ---- 卡片1：规则类型 ----
         type_card: QVBoxLayout = self._add_card("规则类型", layout)
 
+        # 规则类型：每周 / 单周 / 双周 / 每月 / 时间段
+        # 单周 / 双周 = 整个单周 / 双周都使用该规则，不需要选择星期几
+        # （与事件系统的「单周 / 双周」共用同一校准基准）
         self._weekly_radio = QRadioButton("每周")
+        self._odd_week_radio = QRadioButton("单周")
+        self._even_week_radio = QRadioButton("双周")
         self._monthly_radio = QRadioButton("每月")
         self._range_radio = QRadioButton("时间段")
-        for r in (self._weekly_radio, self._monthly_radio, self._range_radio):
+        for r in (self._weekly_radio, self._odd_week_radio,
+                  self._even_week_radio, self._monthly_radio,
+                  self._range_radio):
             r.setFont(QFont("Microsoft YaHei", 11))
 
-        radio_row: QHBoxLayout = QHBoxLayout()
-        radio_row.setSpacing(20)
-        radio_row.addWidget(self._weekly_radio)
-        radio_row.addWidget(self._monthly_radio)
-        radio_row.addWidget(self._range_radio)
-        radio_row.addStretch()
-        type_card.addLayout(radio_row)
+        # 网格排布（每行 4 项），5 个选项单行会超出子窗口宽度
+        radio_grid: QGridLayout = QGridLayout()
+        radio_grid.setHorizontalSpacing(16)
+        radio_grid.setVerticalSpacing(8)
+        radio_grid.setContentsMargins(0, 0, 0, 0)
+        for index, r in enumerate((
+            self._weekly_radio, self._odd_week_radio,
+            self._even_week_radio, self._monthly_radio,
+            self._range_radio,
+        )):
+            radio_grid.addWidget(r, index // 4, index % 4)
+        radio_grid.setColumnStretch(4, 1)
+        type_card.addLayout(radio_grid)
 
-        # 每周：星期选择
+        # 每周 / 单周 / 双周：星期选择（仅「每周」需要）
         self._weekday_combo = QComboBox()
         self._weekday_combo.setFont(QFont("Microsoft YaHei", 11))
         self._weekday_combo.setMinimumHeight(34)
@@ -9297,7 +9372,11 @@ class RuleEditDialog(ThemedDialog):
 
         # 提示（斜体小字）
         type_card.addWidget(
-            self._make_hint("提示：时间段起止日期相同时，即视为「每年」规则")
+            self._make_hint(
+                "提示：单周 / 双周作用于整周（不选星期几），"
+                "按「基础设置 → 单双周校准」推算；"
+                "时间段起止日期相同时，即视为「每年」规则"
+            )
         )
 
         # ---- 卡片2：使用数据 ----
@@ -9360,6 +9439,8 @@ class RuleEditDialog(ThemedDialog):
 
         # ---- 联动 + 预填 ----
         self._weekly_radio.toggled.connect(self._on_type_changed)
+        self._odd_week_radio.toggled.connect(self._on_type_changed)
+        self._even_week_radio.toggled.connect(self._on_type_changed)
         self._monthly_radio.toggled.connect(self._on_type_changed)
         self._range_radio.toggled.connect(self._on_type_changed)
 
@@ -9538,6 +9619,12 @@ class RuleEditDialog(ThemedDialog):
             if kind == 'weekly':
                 self._weekly_radio.setChecked(True)
                 self._weekday_combo.setCurrentIndex(parsed[1])
+            elif kind in ('odd_week', 'even_week'):
+                # 单周 / 双周：整周生效，不需要选择星期几
+                if kind == 'odd_week':
+                    self._odd_week_radio.setChecked(True)
+                else:
+                    self._even_week_radio.setChecked(True)
             elif kind == 'monthly':
                 self._monthly_radio.setChecked(True)
                 idx = self._day_combo.findData(parsed[1])
@@ -9565,6 +9652,8 @@ class RuleEditDialog(ThemedDialog):
             self._cv_combo.setCurrentIndex(cv_idx)
 
     def _on_type_changed(self, _checked: bool) -> None:
+        """按当前选中的规则类型显示对应的选择控件。"""
+        # 单周 / 双周作用于整周，不需要选择星期几，仅「每周」显示星期下拉框
         self._weekday_combo.setVisible(self._weekly_radio.isChecked())
         self._day_combo.setVisible(self._monthly_radio.isChecked())
         self._range_frame.setVisible(self._range_radio.isChecked())
@@ -9622,6 +9711,10 @@ class RuleEditDialog(ThemedDialog):
     def _build_rule_text(self) -> str:
         if self._weekly_radio.isChecked():
             return f"每周{_WEEKDAY_SUFFIX[self._weekday_combo.currentIndex()]}"
+        if self._odd_week_radio.isChecked():
+            return "单周"
+        if self._even_week_radio.isChecked():
+            return "双周"
         if self._monthly_radio.isChecked():
             return f"每月{self._day_combo.currentData()}日"
         s: date = self._start_date
@@ -9704,7 +9797,7 @@ class EventRuleDialog(ThemedDialog):
     确认后（新建模式）除写入事件规则外，还会按 KnotLink 信号规则
     把新信号写入 Config/knotlink/signals.json，并刷新信号列表。
 
-    ★ 「单周 / 双周」具体落在哪几周，由设置页「KnotLink → 单双周校准」
+    ★ 「单周 / 双周」具体落在哪几周，由设置页「基础设置 → 单双周校准」
       卡片统一校准（写入主配置文件 week_parity / week_parity_date），
       本子窗口不再重复提供校准入口。
     ---
@@ -10164,7 +10257,7 @@ class EventRuleDialog(ThemedDialog):
     #  单双周
     # ================================================================
     # 说明：单双周校准是独立于事件规则的全局设置，已移到设置页
-    #      「KnotLink → 单双周校准」卡片中（见 _build_week_parity_section_card），
+    #      「基础设置 → 单双周校准」卡片中（见 _build_week_parity_section_card），
     #      本子窗口只负责选择「单周 / 双周」这一触发类型。
 
 
