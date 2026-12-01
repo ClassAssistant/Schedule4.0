@@ -290,6 +290,10 @@ class ThemeManager:
         self.week_parity: str = WEEK_PARITY_ODD
         self.week_parity_date: str = ''
 
+        # ---- 自动更新：用户勾选「跳过此版本」时记录的版本号 ----
+        # 自动检查到同一版本时不再弹窗；发布更高版本后仍会正常提醒。
+        self.skipped_update_version: str = ''
+
         # ---- 加载配置 ----
         self._load_config()
         self._load_subject_config()
@@ -451,6 +455,16 @@ class ThemeManager:
                 f"（{week_parity_label(self.week_parity)}），"
                 f"week_parity_date={self.week_parity_date or '未校准'}"
             )
+
+            # --- skipped_update_version（自动更新「跳过此版本」记录）---
+            self.skipped_update_version = str(
+                parser.get('Schedule', 'skipped_update_version', fallback='')
+                or ''
+            ).strip()
+            if self.skipped_update_version:
+                logger.info(
+                    f"自动更新：已跳过版本 v{self.skipped_update_version}"
+                )
 
             self._apply_theme()
 
@@ -680,6 +694,66 @@ class ThemeManager:
             return True
         except Exception as e:
             logger.error(f"写回 schedule_config.ini 单双周校准失败：{e}")
+            return False
+
+    def save_skipped_update_version(self, version: str) -> bool:
+        """
+        记录自动更新提醒中「跳过此版本」的版本号。
+        ----------------------------------------
+        参数：
+            version（str）：要跳过的版本号（如 '4.1.8'）；空字符串表示清空记录
+
+        返回值：
+            bool：True 表示写回成功
+
+        说明：
+            写回 Config/schedule_config.ini 的 skipped_update_version 键，
+            采用逐行替换以保留原有注释；键不存在时追加到文件末尾。
+        """
+        new_version: str = str(version or '').strip()
+        self.skipped_update_version = new_version
+
+        ini_path: str = os.path.join(
+            app_root(), 'Config', 'schedule_config.ini'
+        )
+        if not os.path.exists(ini_path):
+            logger.warning(f"配置文件不存在，无法记录跳过版本：{ini_path}")
+            return False
+
+        try:
+            with open(ini_path, 'r', encoding='utf-8-sig') as f:
+                lines: List[str] = f.readlines()
+
+            updated: bool = False
+            out: List[str] = []
+            for line in lines:
+                stripped: str = line.lstrip()
+                if stripped.startswith(';') or stripped.startswith('#'):
+                    out.append(line)
+                    continue
+                if '=' in line:
+                    key: str = line.split('=', 1)[0].strip()
+                    if key == 'skipped_update_version' and not updated:
+                        out.append(f"skipped_update_version = {new_version}\n")
+                        updated = True
+                        continue
+                out.append(line)
+
+            if not updated:
+                if out and not out[-1].endswith('\n'):
+                    out[-1] += '\n'
+                out.append(f"skipped_update_version = {new_version}\n")
+
+            with open(ini_path, 'w', encoding='utf-8') as f:
+                f.writelines(out)
+
+            logger.info(
+                f"已把「跳过此版本」写回 schedule_config.ini："
+                f"skipped_update_version={new_version or '（空）'}"
+            )
+            return True
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"写回「跳过此版本」记录失败：{e}")
             return False
 
     # ================================================================

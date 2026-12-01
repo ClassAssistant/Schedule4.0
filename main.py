@@ -29,7 +29,9 @@ import sys
 from datetime import datetime
 
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import QApplication, QMessageBox, QProgressDialog
+from PySide6.QtWidgets import (
+    QApplication, QMessageBox, QProgressDialog, QCheckBox,
+)
 
 # ================================================================
 # ★ 导入主题、前端口、后端逻辑 ★
@@ -81,6 +83,25 @@ class ColoredFormatter(logging.Formatter):
 _update_workers: list = []  # 持有 UpdateWorker 引用，防止被 GC
 
 
+def _release_update_worker(worker) -> None:
+    """
+    工作线程结束后释放引用。
+
+    ★ 必须等 QThread 的 finished 信号后再释放：任务信号（check_done /
+      apply_done）是在 run() 结束前发出的，若在回调里直接销毁最后一个
+      引用，QThread 会在运行中被析构（Qt 会直接终止进程）。
+    """
+    try:
+        if worker in _update_workers:
+            _update_workers.remove(worker)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        worker.deleteLater()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _start_update_check(theme_manager: ThemeManager, app: QApplication) -> None:
     """启动后台更新检查（仅打包环境）。"""
     if not is_frozen():
@@ -94,6 +115,7 @@ def _start_update_check(theme_manager: ThemeManager, app: QApplication) -> None:
     worker.check_done.connect(
         lambda info, err: _on_update_check_done(info, err, theme_manager, app)
     )
+    worker.finished.connect(lambda w=worker: _release_update_worker(w))
     _update_workers.append(worker)
     worker.start()
 
@@ -101,11 +123,6 @@ def _start_update_check(theme_manager: ThemeManager, app: QApplication) -> None:
 def _on_update_check_done(info, error: str,
                           theme_manager: ThemeManager, app: QApplication) -> None:
     """更新检查完成：发现新版本则询问用户。"""
-    try:
-        if _update_workers:
-            _update_workers.pop(0)
-    except Exception:  # noqa: BLE001
-        pass
     if error:
         logger.warning(f"自动更新检查失败：{error}")
         return
@@ -116,15 +133,74 @@ def _on_update_check_done(info, error: str,
         logger.info(f"自动更新检查：当前已是最新版本 v{theme_manager.version}")
         return
 
+    # ---- 用户此前勾选过「跳过此版本」→ 同一版本不再提醒 ----
+    skipped: str = str(
+        getattr(theme_manager, 'skipped_update_version', '') or ''
+    ).strip()
+    if skipped and skipped == str(info.version).strip():
+        logger.info(f"自动更新检查：已跳过 v{info.version}，本次不再提醒")
+        return
+
     logger.info(f"自动更新检查：发现新版本 v{info.version}")
-    notes: str = info.notes or '（无更新说明）'
-    reply: QMessageBox.StandardButton = QMessageBox.question(
-        None, '发现新版本',
-        f'发现新版本 v{info.version}\n\n{notes}\n\n是否立即下载更新？',
-        QMessageBox.Yes | QMessageBox.No,  # type: ignore
-    )
-    if reply == QMessageBox.Yes:  # type: ignore
+    proceed, skip_checked = _prompt_update(info)
+    if skip_checked and not proceed:
+        _save_skipped_version(theme_manager, info.version)
+    if proceed:
         _run_auto_update(info, theme_manager.version, app)
+
+
+def _prompt_update(info) -> tuple[bool, bool]:
+    """
+    弹出「发现新版本」提示。
+
+    返回值：
+        (是否立即更新, 是否勾选「跳过此版本」)
+
+    说明：提示窗带「跳过此版本」复选框；用户点「以后再说」或直接关闭
+    窗口时程序继续正常运行（不会退出），勾选复选框则记录该版本。
+    """
+    notes: str = info.notes or '（无更新说明）'
+
+    box: QMessageBox = QMessageBox()
+    box.setWindowTitle('发现新版本')
+    box.setIcon(QMessageBox.Information)  # type: ignore
+    box.setText(f'发现新版本 v{info.version}')
+    box.setInformativeText(f'{notes}\n\n是否立即下载更新？')
+    box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)  # type: ignore
+    box.setDefaultButton(QMessageBox.Yes)  # type: ignore
+    # 双保险：关闭本弹窗不触发 Qt 的「最后窗口关闭自动退出」
+    box.setAttribute(Qt.WA_QuitOnClose, False)  # type: ignore
+
+    yes_btn = box.button(QMessageBox.Yes)  # type: ignore
+    if yes_btn is not None:
+        yes_btn.setText('立即更新')
+    no_btn = box.button(QMessageBox.No)  # type: ignore
+    if no_btn is not None:
+        no_btn.setText('以后再说')
+
+    skip_box: QCheckBox = QCheckBox(
+        '跳过此版本，不再提醒（发布新版本后会再次提醒）'
+    )
+    box.setCheckBox(skip_box)
+
+    reply: int = box.exec()
+    return (reply == QMessageBox.Yes, skip_box.isChecked())  # type: ignore
+
+
+def _save_skipped_version(theme_manager: ThemeManager, version: str) -> None:
+    """把「跳过此版本」记录写回主配置文件。"""
+    save = getattr(theme_manager, 'save_skipped_update_version', None)
+    if not callable(save):
+        logger.warning(
+            "ThemeManager 缺少 save_skipped_update_version，无法记录跳过版本"
+        )
+        return
+    if save(version):
+        logger.info(
+            f"自动更新：已记录跳过版本 v{version}，该版本不再提醒"
+        )
+    else:
+        logger.warning(f"自动更新：记录跳过版本 v{version} 失败")
 
 
 def _run_auto_update(info, current_version: str, app: QApplication) -> None:
@@ -148,6 +224,7 @@ def _run_auto_update(info, current_version: str, app: QApplication) -> None:
     worker.apply_done.connect(
         lambda ok, err: _on_auto_update_done(ok, err, progress, app)
     )
+    worker.finished.connect(lambda w=worker: _release_update_worker(w))
     _update_workers.append(worker)
     worker.start()
 
@@ -163,11 +240,6 @@ def _on_auto_update_progress(done: int, total: int,
 def _on_auto_update_done(ok: bool, error: str,
                          progress: QProgressDialog, app: QApplication) -> None:
     """自动更新应用完成：成功则退出程序交给更新器重启。"""
-    try:
-        if _update_workers:
-            _update_workers.pop(0)
-    except Exception:  # noqa: BLE001
-        pass
     progress.close()
     if ok:
         logger.info("自动更新：更新器已接管，程序即将退出")
@@ -246,7 +318,12 @@ def main() -> None:
     # ================================================================
     logger.info("正在创建 QApplication...")
     app: QApplication = QApplication(sys.argv)
-    logger.info("QApplication 创建成功")
+    # ★ 主窗口、时间窗口都是 Qt.Tool 窗口，Qt 不会把它们计入「最后一个窗口」；
+    #   而启动更新提示弹窗是普通窗口，关闭它（点「否」或右上角 ×）会触发
+    #   lastWindowClosed → 程序直接退出。这里关闭 Qt 的自动退出行为，
+    #   程序退出统一由业务代码显式调用 app.quit()（如关闭课表、更新完成）。
+    app.setQuitOnLastWindowClosed(False)
+    logger.info("QApplication 创建成功（已关闭「最后窗口关闭自动退出」）")
 
     # ================================================================
     #  第3步：创建 ThemeManager（读取配置 + 应用主题）
@@ -265,11 +342,6 @@ def main() -> None:
     debug_config: DebugConfig = DebugConfig()
     logger.info(f"DebugConfig 创建完成：enabled={debug_config.enabled}")
 
-    #  3c-1. 高考倒计时年份自动滚动（复用 DebugConfig 模拟日期：每年 8 月 1 日 +1）
-    try:
-        theme_manager.apply_gk_year_auto_advance(debug_config)
-    except Exception as e:  # noqa: BLE001
-        logger.warning(f"高考倒计时年份自动滚动失败（忽略）：{e}")
 
     #  3d. 解析显示规则：命中则覆盖时间表/课程表路径并写回 INI
     #      「单周 / 双周」显示规则需要单双周校准（基础设置页）作为基准
@@ -429,29 +501,6 @@ def main() -> None:
     # fullscreen_window 默认隐藏，通过全屏时间按钮触发显示
     logger.info("窗口内容已显示")
 
-    # ================================================================
-    #  第6.4步：高考倒计时窗口（默认打开，按主配置 countdown_enabled 控制）
-    #  ★ 延迟到事件循环启动后创建，避免阻塞启动流程
-    # ================================================================
-
-    def _init_countdown() -> None:
-        """启动后按配置打开高考倒计时窗口（默认开启）。"""
-        try:
-            from schedule_countdown import show_countdown_window  # noqa: E402
-        except ImportError as e:
-            logger.warning(f"高考倒计时模块加载失败：{e}")
-            return
-        if not getattr(theme_manager, 'countdown_enabled', True):
-            logger.info("高考倒计时已关闭（countdown_enabled=false），跳过默认打开")
-            return
-        show_countdown_window(
-            gk_year=getattr(theme_manager, 'gk_year', 2026),
-            screen_width=theme_manager.screen_width,
-            screen_height=theme_manager.screen_height,
-        )
-        logger.info("高考倒计时窗口已默认打开")
-
-    QTimer.singleShot(0, _init_countdown)
 
     # ================================================================
     #  第6.4b步：开机自启动（默认开启，按主配置 autostart 注册到注册表 Run 键）

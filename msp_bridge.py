@@ -49,9 +49,12 @@
 · `swap-course` 需要刷新界面时，通过 `_UiRelay` 这个 Qt 信号投递回主线程执行。
 · `_on_time_tick` 是 Qt 信号槽，运行在**主线程**，在里面调 `node.publish()` 是安全的。
 """
+import sys
+import json
 import logging
 import re
 from datetime import date, datetime, time as dtime, timedelta
+from pathlib import Path
 from typing import Annotated, Any, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QObject, Signal
@@ -102,6 +105,83 @@ class _UiRelay(QObject):
 
 
 # ================================================================
+#  运行设置（Config/msp.json）与节点注册目录
+# ================================================================
+SETTINGS_PATH: Path = Path(__file__).resolve().parent / 'Config' / 'msp.json'
+
+
+def load_settings() -> Dict[str, Any]:
+    """读取 MSP 开关配置；缺失时按默认（启用）处理。"""
+    try:
+        data = json.loads(SETTINGS_PATH.read_text(encoding='utf-8-sig'))
+        if isinstance(data, dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def save_settings(data: Dict[str, Any]) -> bool:
+    """写回 MSP 配置（只保留我们认识的键）。"""
+    payload = {'enabled': bool(data.get('enabled', True))}
+    try:
+        SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        SETTINGS_PATH.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=4) + '\n',
+            encoding='utf-8')
+        return True
+    except OSError as exc:
+        logger.warning(f"[MSP] 写配置失败：{exc}")
+        return False
+
+
+def msp_enabled() -> bool:
+    """MSP 节点是否启用（默认启用）。"""
+    return bool(load_settings().get('enabled', True))
+
+
+def set_msp_enabled(flag: bool) -> bool:
+    """设置是否启用 MSP 节点（下次启动生效）。"""
+    return save_settings({'enabled': bool(flag)})
+
+
+def _launcher_root() -> Optional[Path]:
+    """若课表跑在课堂助手启动器的插件目录里，返回启动器根目录。"""
+    try:
+        base = Path(__file__).resolve().parents[2]
+    except IndexError:
+        return None
+    # 启动器根目录的特征：有 msp_paths.py（节点目录的唯一约定）
+    if (base / 'msp_paths.py').is_file():
+        return base
+    return None
+
+
+def _nodes_dir() -> str:
+    """节点声明文件放哪：
+
+    1. 有课堂助手启动器的环境 → 用启动器的 `<启动器>/.msp/nodes`；
+    2. 独立运行（没有启动器）→ 用课表自己的 `<课表目录>/.msp/nodes`。
+    """
+    launcher = _launcher_root()
+    if launcher is not None:
+        if str(launcher) not in sys.path:
+            sys.path.insert(0, str(launcher))
+        try:
+            from msp_paths import nodes_dir as _dir
+            return _dir()
+        except ImportError:
+            pass
+
+    local = Path(__file__).resolve().parent / '.msp' / 'nodes'
+    try:
+        local.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return str(local)
+
+
+# ================================================================
 #  主桥接类
 # ================================================================
 class MSPBridge:
@@ -119,6 +199,43 @@ class MSPBridge:
     SIG_CLASS_START: str = 'schedule.class.start'
     SIG_CLASS_END: str = 'schedule.class.end'
 
+    # ---- 对外能力清单（设置页展示 + 节点注册共用同一份）----
+    TOOL_SPECS: List[Dict[str, Any]] = [
+        {
+            'name': TOOL_LESSON_STATE,
+            'desc': '查询当前实时上课状态',
+            'params': '无参数',
+            'returns': 'status / isInClass / isBreak / currentPeriod / currentSubject / '
+                       'currentStartTime / currentEndTime / remainingTime / nextPeriod / '
+                       'nextSubject / nextStartTime',
+        },
+        {
+            'name': TOOL_TODAY_SCHEDULE,
+            'desc': '获取当天或指定星期的完整课表',
+            'params': "day：星期名称（Monday~Sunday），留空取当天",
+            'returns': 'status / day / lessons[] / dividerIndices / totalPeriods',
+        },
+        {
+            'name': TOOL_SWAP_COURSE,
+            'desc': '临时换课（写入换课记录，当天生效）',
+            'params': 'day_name / lesson_key / old_subject / new_subject / swap_date',
+            'returns': 'status / swap_date',
+        },
+    ]
+
+    SIGNAL_SPECS: List[Dict[str, Any]] = [
+        {
+            'name': SIG_CLASS_START,
+            'desc': '上课事件（非上课 → 上课时发布一次）',
+            'payload': 'event / period / subject / startTime / endTime',
+        },
+        {
+            'name': SIG_CLASS_END,
+            'desc': '下课事件（进入课间时发布一次）',
+            'payload': 'event / nextPeriod / nextSubject / nextStartTime / leftTime',
+        },
+    ]
+
     # ---- 运行状态 ----
     _initialized: bool = False
     _node: Any = None
@@ -130,6 +247,9 @@ class MSPBridge:
 
     #: 上一次的课时状态：unknown / in_class / break / after_school
     _prev_state: str = 'unknown'
+
+    #: 自定义信号上次触发的 HH:MM（防止一分钟内重复发）
+    _last_event_minute: str = ''
 
     # ================================================================
     #  生命周期
@@ -161,6 +281,11 @@ class MSPBridge:
             cls._initialized = True
             return
 
+        if not msp_enabled():
+            logger.info("MSP 节点已在设置里关闭，跳过网络层初始化")
+            cls._initialized = True
+            return
+
         try:
             cls._start_node()
         except Exception as e:  # noqa: BLE001
@@ -174,19 +299,38 @@ class MSPBridge:
         """创建节点、注册工具与信号、启动监听。"""
         # LOCAL_TOOL：宣告自己 + 提供工具 + 可广播，不主动发现别人（accept-only）。
         # 对端（如通知程序）用带发现能力的预设连上来即可。
-        node: Any = MSPNode(cls.NODE_ID, preset=Preset.LOCAL_TOOL) # type: ignore
+        nodes_dir: str = _nodes_dir()
+        node: Any = MSPNode(cls.NODE_ID, preset=Preset.LOCAL_TOOL,  # type: ignore
+                            nodes_dir=nodes_dir)
 
-        # ---- 注册 3 个工具 ----
-        node.tool(cls.TOOL_LESSON_STATE, "查询当前实时上课状态")(
-            _tool_get_lesson_state)
-        node.tool(cls.TOOL_TODAY_SCHEDULE, "获取当天或指定星期的完整课表")(
-            _tool_get_today_schedule)
-        node.tool(cls.TOOL_SWAP_COURSE, "临时换课（写入换课记录，当天生效）")(
-            _tool_swap_course)
+        # ---- 按清单注册工具与信号（用户在设置页可以增删改）----
+        from msp_catalog import (enabled_signals, enabled_tools, load_catalog,
+                                 next_event_path)
 
-        # ---- 声明 2 个信号路径（进能力清单，对端可据此判断）----
-        node.declare_signal(cls.SIG_CLASS_START, description="上课事件")
-        node.declare_signal(cls.SIG_CLASS_END, description="下课事件")
+        catalog = load_catalog()
+        handlers: Dict[str, Any] = {
+            cls.TOOL_LESSON_STATE: _tool_get_lesson_state,
+            cls.TOOL_TODAY_SCHEDULE: _tool_get_today_schedule,
+            cls.TOOL_SWAP_COURSE: _tool_swap_course,
+        }
+        for spec in enabled_tools(catalog):
+            name: str = str(spec.get('name') or '')
+            if not name:
+                continue
+            desc: str = str(spec.get('desc') or '')
+            handler = handlers.get(name)
+            if handler is not None:
+                node.tool(name, desc)(handler)
+            else:
+                # 用户自己加的占位工具：能被看见、被调用，但明确返回「未实现」
+                node.tool(name, f'{desc}（占位：该工具尚未实现）')(_tool_placeholder)
+
+        for spec in enabled_signals(catalog):
+            name = str(spec.get('name') or '')
+            if not name:
+                continue
+            path: str = name if spec.get('builtin') else next_event_path(name)
+            node.declare_signal(path, description=str(spec.get('desc') or ''))
 
         # ---- 连接状态回调（仅打日志；回调在握手线程里执行）----
         node.on_connected(
@@ -199,7 +343,7 @@ class MSPBridge:
         cls._node = node
 
         logger.info(f"[MSP] 课表节点已启动：node_id={cls.NODE_ID} "
-                    f"endpoint={node.endpoint}")
+                    f"endpoint={node.endpoint} nodes_dir={nodes_dir}")
 
         # ---- UI 中继（在主线程创建，工作线程 emit 会被排队回主线程）----
         cls._relay = _UiRelay()
@@ -218,6 +362,32 @@ class MSPBridge:
                         f"上下课信号将按此时间表触发）")
         except Exception:  # noqa: BLE001
             pass
+
+    @classmethod
+    def status(cls) -> Dict[str, Any]:
+        """给设置页用的运行状态（开关、节点、地址、注册目录）。"""
+        node = cls._node
+        endpoint = ''
+        if node is not None:
+            try:
+                endpoint = str(node.endpoint)
+            except Exception:  # noqa: BLE001
+                endpoint = ''
+        from msp_catalog import enabled_signals, enabled_tools, load_catalog
+
+        catalog = load_catalog()
+        return {
+            'available': _HAS_MSP,
+            'enabled': msp_enabled(),
+            'running': node is not None,
+            'node_id': cls.NODE_ID,
+            'endpoint': endpoint,
+            'nodes_dir': _nodes_dir(),
+            'tools': enabled_tools(catalog),
+            'signals': enabled_signals(catalog),
+            'allTools': catalog.get('tools', []),
+            'allSignals': catalog.get('signals', []),
+        }
 
     @classmethod
     def teardown(cls) -> None:
@@ -467,6 +637,41 @@ class MSPBridge:
 
         cls._prev_state = state
 
+        # 自定义信号：到点发布一次（同一分钟内只发一次）
+        try:
+            cls._publish_custom_events(time_str)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[MSP] 发布自定义事件失败（忽略）：{e}")
+
+    @classmethod
+    def _publish_custom_events(cls, time_str: str) -> None:
+        """把清单里配了触发时间（HH:MM）的自定义信号按时发出去。
+
+        路径统一是 `schedule.event.<name>`，载荷 `{event, triggerTime}`，
+        和原来 KnotLink 事件系统的语义一致；同一分钟内不重复发。
+        """
+        from msp_catalog import enabled_signals, load_catalog, next_event_path
+
+        hhmm: str = str(time_str or '')[0:5]
+        if not hhmm:
+            return
+        if cls._last_event_minute == hhmm:
+            return
+
+        fired: bool = False
+        for spec in enabled_signals(load_catalog()):
+            if spec.get('builtin'):
+                continue
+            if str(spec.get('trigger') or '').strip() != hhmm:
+                continue
+            path: str = next_event_path(str(spec.get('name') or ''))
+            payload = {'event': spec.get('name'), 'triggerTime': hhmm}
+            cls._node.publish(path, payload)
+            logger.info(f"[MSP] ▶ 发布自定义信号 {path}：{payload}")
+            fired = True
+        if fired:
+            cls._last_event_minute = hhmm
+
     @classmethod
     def _publish_class_start(cls, lesson_key: Optional[str],
                              now: dtime) -> None:
@@ -711,6 +916,11 @@ class MSPBridge:
 #  —— 单独定义是为了让 MSP 能从「函数签名 + 类型注解」自动生成 JSON Schema；
 #     它们只是薄薄一层，真正的逻辑在 MSPBridge 里。
 # ================================================================
+def _tool_placeholder() -> Dict[str, Any]:
+    """用户自定义工具的占位实现：让对端能看到，但明确说明没有实现。"""
+    return {'status': 'err', 'message': '该工具是课表设置里新增的占位项，尚未实现'}
+
+
 def _tool_get_lesson_state() -> dict:
     """查询当前实时上课状态。"""
     try:
