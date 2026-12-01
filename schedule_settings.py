@@ -57,6 +57,7 @@ from schedule_backend import TimeWheelPicker, WheelColumn
 from schedule_translate import TranslateWorker, load_sites, get_default_site
 from knotlink_bridge import APPID, SOCKET_ID, SIGNAL_ID
 from app_paths import app_root, is_frozen
+from msp_editor import MspImportDialog, MspSpecEditor  # noqa: E402
 from schedule_updater import UpdateWorker, UpdateInfo, is_newer
 from schedule_countdown import (  # noqa: E402
     GK_YEAR_START,
@@ -2194,6 +2195,18 @@ class SettingsWindow(ThemedWidget):
         page_title.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)  # type: ignore
         title_row.addWidget(page_title)
         title_row.addStretch()
+
+        # 导入 / 导出（不用手改 JSON）
+        export_btn: QPushButton = QPushButton("导出定义")
+        import_btn: QPushButton = QPushButton("导入定义")
+        for btn, slot in ((export_btn, self._msp_export), (import_btn, self._msp_import)):
+            btn.setCursor(Qt.PointingHandCursor)  # type: ignore
+            btn.setFixedSize(120, 42)
+            btn.setStyleSheet(self._get_appid_button_style())
+            btn.clicked.connect(slot)
+        title_row.addWidget(export_btn)
+        title_row.addWidget(import_btn)
+
         inner_layout.addLayout(title_row)
 
         inner_layout.addWidget(self._build_msp_node_card(st))
@@ -2416,10 +2429,11 @@ class SettingsWindow(ThemedWidget):
         self._on_nav_clicked(index)
 
     def _on_msp_add(self, kind: str) -> None:
-        """新增一条功能 / 信号。"""
+        """新增一条功能 / 信号（打开编辑器）。"""
         from msp_catalog import load_catalog, save_catalog
 
-        dialog: MspSpecDialog = MspSpecDialog(kind, {}, self._theme, self)
+        dialog: MspSpecEditor = MspSpecEditor(kind, {}, self._theme, self)
+        dialog._schedule_data = self._schedule_data
         if not dialog.exec():
             return
         spec: Dict = dialog.result_spec()
@@ -2436,7 +2450,8 @@ class SettingsWindow(ThemedWidget):
         """编辑一条功能 / 信号（内置项只能改说明或停用）。"""
         from msp_catalog import load_catalog, save_catalog
 
-        dialog: MspSpecDialog = MspSpecDialog(kind, spec, self._theme, self)
+        dialog: MspSpecEditor = MspSpecEditor(kind, spec, self._theme, self)
+        dialog._schedule_data = self._schedule_data
         if not dialog.exec():
             return
         updated: Dict = dialog.result_spec()
@@ -2453,7 +2468,7 @@ class SettingsWindow(ThemedWidget):
         from msp_catalog import load_catalog, save_catalog
 
         name: str = str(spec.get('name') or '')
-        builtin: bool = bool(spec.get('builtin'))
+        builtin: bool = str(spec.get('kind') or '') == 'builtin'
         text: str = (f'「{name}」是内置项，删除会把它停用（随时可以再启用）。继续？'
                      if builtin else f'确定删除「{name}」？')
         reply = QMessageBox.question(self, '确认', text,
@@ -2472,11 +2487,54 @@ class SettingsWindow(ThemedWidget):
         self._msp_reload_page()
 
     def _show_msp_spec(self, spec: Dict, kind: str) -> None:
-        """打开详情子窗口（大字号、可滚动，方便一体机上点）。"""
-        dialog: MspSpecDetailDialog = MspSpecDetailDialog(
-            kind, spec, self._theme, self)
-        if dialog.exec() == QDialog.Accepted:  # type: ignore
-            self._on_msp_edit(kind, spec)
+        """详情：直接打开编辑器（可看可改）。"""
+        self._on_msp_edit(kind, spec)
+
+    def _msp_export(self) -> None:
+        """导出全部自定义项到 .msptools.json。"""
+        from msp_catalog import export_bundle, save_bundle_file
+
+        bundle = export_bundle()
+        if not bundle.get('tools') and not bundle.get('signals'):
+            QMessageBox.information(self, '没有可导出的内容',
+                                    '目前只有内置项；先新增一些自定义工具或信号吧。')
+            return
+        default_name = f"schedule4_{time.strftime('%Y%m%d')}.msptools.json"
+        path, _filter = QFileDialog.getSaveFileName(
+            self, '导出工具与信号', default_name, 'MSP 定义 (*.msptools.json *.json)')
+        if not path:
+            return
+        error = save_bundle_file(bundle, path)
+        if error:
+            QMessageBox.warning(self, '导出失败', error)
+            return
+        QMessageBox.information(
+            self, '导出完成',
+            f"已导出 {len(bundle['tools'])} 个工具、{len(bundle['signals'])} 个信号：\n{path}")
+
+    def _msp_import(self) -> None:
+        """从 .msptools.json 导入（预览勾选 + 冲突策略）。"""
+        from msp_catalog import import_bundle, load_bundle_file
+
+        path, _filter = QFileDialog.getOpenFileName(
+            self, '导入工具与信号', '', 'MSP 定义 (*.msptools.json *.json)')
+        if not path:
+            return
+        bundle, error = load_bundle_file(path)
+        if error:
+            QMessageBox.warning(self, '导入失败', error)
+            return
+        dialog: MspImportDialog = MspImportDialog(bundle, self._theme, self)
+        if not dialog.exec():
+            return
+        result = import_bundle(dialog.selected_bundle(), dialog.conflict_mode())
+        lines: List[str] = [f"导入 {result['imported']} 项，跳过 {result['skipped']} 项"]
+        if result['renamed']:
+            lines.append('重命名：' + '，'.join(result['renamed']))
+        if result['errors']:
+            lines.append('问题：' + '；'.join(result['errors']))
+        QMessageBox.information(self, '导入结果', '\n'.join(lines))
+        self._msp_reload_page()
 
     def _on_msp_enabled_toggled(self, checked: bool) -> None:
         """写入 MSP 开关（重启课表生效）。"""
