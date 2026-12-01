@@ -68,6 +68,11 @@ from schedule_countdown import (  # noqa: E402
 
 logger: logging.Logger = logging.getLogger(__name__)
 
+# 自定义工具/信号的编辑入口开关。
+# 现在先把「新增 / 详情 / 编辑 / 删除」按钮禁掉：编辑页还在简化，
+# 等模板化的编辑方式做好后再打开。
+MSP_EDITING_ENABLED: bool = False
+
 # 已关闭对话框遗留的翻译线程池：持有引用直到线程自然结束，
 # 防止 QThread 对象在后台线程仍在运行时被销毁导致 Qt 崩溃。
 _ORPHAN_WORKERS: List = []
@@ -2343,6 +2348,9 @@ class SettingsWindow(ThemedWidget):
         add_btn.setFixedSize(96, 36)
         add_btn.setStyleSheet(self._get_appid_button_style())
         add_btn.clicked.connect(lambda _=False, k=kind: self._on_msp_add(k))
+        if not MSP_EDITING_ENABLED:
+            add_btn.setEnabled(False)
+            add_btn.setToolTip('编辑入口暂时关闭（正在做更简单的模板化编辑）')
         header.addWidget(add_btn)
         box.addLayout(header)
 
@@ -2412,6 +2420,9 @@ class SettingsWindow(ThemedWidget):
             btn.setMinimumWidth(64)
             btn.setStyleSheet(self._get_appid_button_style())
             btn.clicked.connect(slot)
+            if not MSP_EDITING_ENABLED:
+                btn.setEnabled(False)
+                btn.setToolTip('编辑入口暂时关闭（正在做更简单的模板化编辑）')
             ops_layout.addWidget(btn)
         table.setCellWidget(row, 2, ops)
 
