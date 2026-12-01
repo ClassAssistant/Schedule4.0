@@ -51,6 +51,7 @@
 """
 import sys
 import json
+import time
 import logging
 import re
 from datetime import date, datetime, time as dtime, timedelta
@@ -107,6 +108,18 @@ class _UiRelay(QObject):
 # ================================================================
 #  运行设置（Config/msp.json）与节点注册目录
 # ================================================================
+def _read_declaration() -> Optional[Dict[str, Any]]:
+    """读取本节点写在注册目录里的声明文件（MSP 退出时会删，所以我们自己读）。"""
+    try:
+        path = Path(_nodes_dir()) / f'{MSPBridge.NODE_ID}.json'
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
 SETTINGS_PATH: Path = Path(__file__).resolve().parent / 'Config' / 'msp.json'
 
 
@@ -365,7 +378,15 @@ class MSPBridge:
 
     @classmethod
     def status(cls) -> Dict[str, Any]:
-        """给设置页用的运行状态（开关、节点、地址、注册目录）。"""
+        """给设置页用的运行状态（开关、节点、地址、注册目录）。
+
+        关键点：设置页可能开在**另一个进程**里（启动器用 `--settings` 拉起），
+        那个进程并没有起节点，所以不能只看 `cls._node`。这里同时读节点声明文件：
+          · 本进程起了节点   → running
+          · 声明新鲜（≤90s）  → external（另一个进程在跑）
+          · 声明过期         → stale（上次运行留下的，图上是离线）
+          · 没有声明文件     → stopped
+        """
         node = cls._node
         endpoint = ''
         if node is not None:
@@ -373,15 +394,46 @@ class MSPBridge:
                 endpoint = str(node.endpoint)
             except Exception:  # noqa: BLE001
                 endpoint = ''
+
+        decl = _read_declaration()
+        decl_endpoint = ''
+        last_seen = 0.0
+        if isinstance(decl, dict):
+            address = ((decl.get('endpoint') or {}).get('address') or {})
+            host = address.get('host')
+            port = address.get('port')
+            if host and port:
+                decl_endpoint = f'{host}:{port}'
+            try:
+                last_seen = float(decl.get('timestamp') or 0.0)
+            except (TypeError, ValueError):
+                last_seen = 0.0
+
+        now: float = time.time()
+        alive_by_decl: bool = bool(decl_endpoint) and (now - last_seen) <= 90
+        if node is not None:
+            state = 'running'
+            endpoint = endpoint or decl_endpoint
+        elif alive_by_decl:
+            state = 'external'
+            endpoint = decl_endpoint
+        elif decl_endpoint:
+            state = 'stale'
+            endpoint = decl_endpoint
+        else:
+            state = 'stopped'
+
         from msp_catalog import enabled_signals, enabled_tools, load_catalog
 
         catalog = load_catalog()
         return {
             'available': _HAS_MSP,
             'enabled': msp_enabled(),
-            'running': node is not None,
+            'running': node is not None or alive_by_decl,
+            'state': state,
             'node_id': cls.NODE_ID,
             'endpoint': endpoint,
+            'last_seen': last_seen,
             'nodes_dir': _nodes_dir(),
             'tools': enabled_tools(catalog),
             'signals': enabled_signals(catalog),

@@ -28,6 +28,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -2196,6 +2197,10 @@ class SettingsWindow(ThemedWidget):
         inner_layout.addLayout(title_row)
 
         inner_layout.addWidget(self._build_msp_node_card(st))
+
+        # ---- 事件系统（放在对外接口上面）----
+        inner_layout.addWidget(self._build_event_section_card())
+
         inner_layout.addWidget(self._build_msp_spec_card(
             "对外接口（工具）",
             "其他 MSP 节点连上本机后可以调用这些工具",
@@ -2205,8 +2210,6 @@ class SettingsWindow(ThemedWidget):
             "课表在上下课状态切换时发布，对端用 schedule.** 即可订阅",
             st.get('allSignals') or [], kind='signal'))
 
-        # ---- 事件系统（这一页先保持原样）----
-        inner_layout.addWidget(self._build_event_section_card())
         inner_layout.addStretch()
 
         scroll.setWidget(inner)
@@ -2234,12 +2237,23 @@ class SettingsWindow(ThemedWidget):
         running: bool = bool(st.get('running'))
         enabled: bool = bool(st.get('enabled'))
         available: bool = bool(st.get('available'))
-        if running:
-            state_text, state_color = "运行中", "#2e7d32"
-        elif not enabled:
+        state_name: str = str(st.get('state') or '')
+        last_seen: float = float(st.get('last_seen') or 0.0)
+        last_text: str = (
+            time.strftime('%m-%d %H:%M', time.localtime(last_seen)) if last_seen > 0 else '')
+        if not enabled:
             state_text, state_color = "已关闭", "#c62828"
         elif not available:
             state_text, state_color = "未安装 msp-py", "#c62828"
+        elif state_name == 'running':
+            state_text, state_color = "运行中（本窗口所在进程）", "#2e7d32"
+        elif state_name == 'external':
+            state_text, state_color = "运行中（课表主程序）", "#2e7d32"
+        elif state_name == 'stale':
+            state_text, state_color = (
+                f"已离线（上次运行 {last_text}）" if last_text else "已离线", "#ef6c00")
+        elif running:
+            state_text, state_color = "运行中", "#2e7d32"
         else:
             state_text, state_color = "已启用（未运行）", "#ef6c00"
         state: QLabel = QLabel(f"状态：{state_text}")
