@@ -153,6 +153,12 @@ class MspSpecEditor(QDialog):
         self.setWindowFlags(Qt.Window | Qt.WindowCloseButtonHint | Qt.WindowTitleHint)  # type: ignore
         self._build()
 
+    def showEvent(self, event) -> None:  # noqa: D401, ANN001
+        """打开就全屏（一体机上没有多余的窗口边框，点选区域更大）。"""
+        super().showEvent(event)
+        if not self.isFullScreen():
+            self.showFullScreen()
+
     # ---------- 配色 ----------
 
     def _colors(self) -> tuple:
@@ -200,15 +206,24 @@ class MspSpecEditor(QDialog):
         self._name_edit.setMinimumHeight(42)
         self._name_edit.setStyleSheet(self._field_style())
         self._name_edit.setEnabled(not self._builtin)
-        form_layout.addWidget(self._label('名称'))
-        form_layout.addWidget(self._name_edit)
+        name_row = QHBoxLayout()
+        name_row.setSpacing(12)
+        name_col = QVBoxLayout()
+        name_col.setSpacing(4)
+        name_col.addWidget(self._label('名称'))
+        name_col.addWidget(self._name_edit)
+        desc_col = QVBoxLayout()
+        desc_col.setSpacing(4)
+        desc_col.addWidget(self._label('说明'))
+        name_row.addLayout(name_col, 1)
+        name_row.addLayout(desc_col, 2)
+        form_layout.addLayout(name_row)
 
         self._desc_edit = QLineEdit(str(self._spec.get('desc') or ''))
         self._desc_edit.setPlaceholderText('一句话说明这个工具做什么')
         self._desc_edit.setMinimumHeight(42)
         self._desc_edit.setStyleSheet(self._field_style())
-        form_layout.addWidget(self._label('说明'))
-        form_layout.addWidget(self._desc_edit)
+        desc_col.addWidget(self._desc_edit)
 
         if self._kind == 'signal':
             form_layout.addWidget(self._section('触发条件'))
@@ -277,7 +292,7 @@ class MspSpecEditor(QDialog):
 
         # ---- 右：点选面板 ----
         right = QWidget()
-        right.setFixedWidth(320)
+        right.setFixedWidth(360)
         right.setStyleSheet(
             f'QWidget {{ background: transparent; }}')
         right_layout = QVBoxLayout(right)
