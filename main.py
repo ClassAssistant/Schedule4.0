@@ -28,7 +28,7 @@ import os
 import sys
 from datetime import datetime
 
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QObject, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
     QApplication, QMessageBox, QProgressDialog, QCheckBox,
 )
@@ -256,6 +256,37 @@ def _on_auto_update_done(ok: bool, error: str,
 # ================================================================
 #  主函数：创建窗口、创建后端、连接信号
 # ================================================================
+def _run_settings_only() -> None:
+    """只打开设置窗口。
+
+    给启动器用：插件管理里点「设置」时，用 `main.py --settings` 拉起来，
+    不启动课表主窗口 / 时间窗口，只显示 SettingsWindow；关窗即退出进程。
+    """
+    from PySide6.QtWidgets import QApplication
+    from schedule_config import ThemeManager, ScheduleDataManager
+    from schedule_settings import SettingsWindow
+
+    app: QApplication = QApplication(sys.argv)
+    app.setApplicationName('课堂助手 · 电子课表设置')
+
+    class _SignalHub(QObject):
+        """最小化的信号中转：设置窗口需要 parent_signal。"""
+
+        backend_signal = Signal(object)
+
+    hub: _SignalHub = _SignalHub()
+    theme_manager: ThemeManager = ThemeManager()
+    schedule_data: ScheduleDataManager = ScheduleDataManager(
+        curriculum_path=theme_manager.curriculum_path,
+        timetable_path=theme_manager.timetable_path,
+    )
+    window: SettingsWindow = SettingsWindow(hub.backend_signal, theme_manager, schedule_data)
+    window.standalone = True
+    window.resize(1024, 720)
+    window.show()
+    sys.exit(app.exec())
+
+
 def main() -> None:
     """
     程序入口函数。
@@ -271,6 +302,12 @@ def main() -> None:
       7. 显示窗口
       8. 启动事件循环
     """
+    # --settings：只开设置窗口（启动器插件「设置」按钮用）
+    if '--settings' in sys.argv:
+        sys.argv.remove('--settings')
+        _run_settings_only()
+        return
+
     # ================================================================
     #  第1步：配置日志系统
     # ================================================================

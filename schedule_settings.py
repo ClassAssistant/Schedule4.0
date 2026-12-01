@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
     QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
     QTableWidget, QTableWidgetItem, QHeaderView, QDialog,
     QLineEdit, QComboBox, QRadioButton, QFileDialog, QAbstractItemView,
-    QScrollArea, QScroller, QMessageBox, QProgressBar, QGridLayout,
+    QScrollArea, QScroller, QMessageBox, QProgressBar, QGridLayout, QTextEdit,
 )
 from PySide6.QtCore import Qt, Signal, SignalInstance, QTimer, QPointF
 from PySide6.QtGui import (
@@ -852,8 +852,138 @@ class _CvEditorWindow(QWidget):
         super().closeEvent(event)
 
 
+class MspSpecDetailDialog(QDialog):
+    """MSP 功能 / 信号详情窗口（大字号 + 可滚动 + 大按钮）。"""
+
+    def __init__(self, kind: str, spec: Dict,
+                 theme_manager: Optional[ThemeManager] = None,
+                 parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._theme = theme_manager
+        self._kind = kind
+        self._spec: Dict = dict(spec or {})
+        self.setWindowTitle('功能详情' if kind == 'tool' else '信号详情')
+        self.setMinimumSize(640, 560)
+        self.setWindowFlags(Qt.Window | Qt.WindowCloseButtonHint | Qt.WindowTitleHint)  # type: ignore
+        self._build()
+
+    def _colors(self) -> tuple:
+        dark: bool = bool(self._theme and self._theme.theme == 'darkcolor')
+        fc: str = self._theme.font_color if self._theme else '#212121'
+        bg: str = '#252526' if dark else '#FAFAFA'
+        panel: str = '#2d2d2d' if dark else '#FFFFFF'
+        border: str = 'rgba(255,255,255,0.14)' if dark else 'rgba(0,0,0,0.10)'
+        return fc, bg, panel, border
+
+    def _build(self) -> None:
+        fc, bg, panel, border = self._colors()
+        self.setStyleSheet(f"QDialog {{ background: {bg}; }}")
+
+        outer: QVBoxLayout = QVBoxLayout(self)
+        outer.setContentsMargins(24, 22, 24, 18)
+        outer.setSpacing(14)
+
+        title_row: QHBoxLayout = QHBoxLayout()
+        title_row.setSpacing(10)
+        name_label: QLabel = QLabel(str(self._spec.get('name') or ''))
+        name_label.setFont(QFont("Consolas", 17, QFont.Bold))  # type: ignore
+        name_label.setStyleSheet(f"color: {fc};")
+        title_row.addWidget(name_label, 1)
+
+        if self._spec.get('builtin'):
+            tag_text, tag_color = '内置', '#2FA36B'
+        else:
+            tag_text, tag_color = '自定义', '#1370F3'
+        if not self._spec.get('enabled', True):
+            tag_text, tag_color = '已停用', '#E08A3C'
+        tag: QLabel = QLabel(tag_text)
+        tag.setStyleSheet(
+            f"color: {tag_color}; border: 1px solid {tag_color};"
+            f" border-radius: 6px; padding: 2px 10px; font-size: 12px;")
+        title_row.addWidget(tag)
+        outer.addLayout(title_row)
+
+        desc: QLabel = QLabel(str(self._spec.get('desc') or '（没有填写说明）'))
+        desc.setWordWrap(True)
+        desc.setFont(QFont("Microsoft YaHei", 12))  # type: ignore
+        desc.setStyleSheet(f"color: {fc};")
+        outer.addWidget(desc)
+
+        scroll: QScrollArea = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)  # type: ignore
+        scroll.setStyleSheet("background: transparent; border: none;")
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # type: ignore
+
+        body: QWidget = QWidget()
+        body.setStyleSheet("background: transparent;")
+        body_layout: QVBoxLayout = QVBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 6, 0)
+        body_layout.setSpacing(12)
+
+        if self._kind == 'tool':
+            body_layout.addWidget(self._make_block('参数', str(self._spec.get('params') or '无')))
+            body_layout.addWidget(self._make_block('返回字段', str(self._spec.get('returns') or '—')))
+            body_layout.addWidget(self._make_block('调用方式', '其他 MSP 节点连上本机后，用工具名调用'))
+        else:
+            body_layout.addWidget(self._make_block('载荷字段', str(self._spec.get('payload') or '—')))
+            trigger: str = str(self._spec.get('trigger') or '')
+            body_layout.addWidget(self._make_block(
+                '触发时间',
+                f'每天 {trigger} 自动发布一次' if trigger else '不自动触发（由课表状态变化时代码发布）'))
+            path: str = (str(self._spec.get('name') or '') if self._spec.get('builtin')
+                         else f"schedule.event.{self._spec.get('name') or ''}")
+            body_layout.addWidget(self._make_block('信号路径', path))
+        body_layout.addStretch()
+
+        scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
+
+        btn_row: QHBoxLayout = QHBoxLayout()
+        btn_row.setSpacing(14)
+        btn_row.addStretch()
+        edit_btn: QPushButton = QPushButton("编辑")
+        close_btn: QPushButton = QPushButton("关闭")
+        for btn, primary in ((edit_btn, True), (close_btn, False)):
+            btn.setMinimumSize(140, 48)
+            btn.setFont(QFont("Microsoft YaHei", 13, QFont.Bold))  # type: ignore
+            btn.setCursor(Qt.PointingHandCursor)  # type: ignore
+            if primary:
+                btn.setStyleSheet(
+                    "QPushButton { background: #1370F3; color: #FFFFFF; border: none;"
+                    " border-radius: 10px; } QPushButton:hover { background: #0B5BCB; }")
+            else:
+                btn.setStyleSheet(
+                    f"QPushButton {{ background: transparent; color: {fc};"
+                    f" border: 1px solid {fc}; border-radius: 10px; opacity: 0.8; }}")
+        edit_btn.clicked.connect(self.accept)
+        close_btn.clicked.connect(self.reject)
+        btn_row.addWidget(edit_btn)
+        btn_row.addWidget(close_btn)
+        outer.addLayout(btn_row)
+
+    def _make_block(self, title: str, value: str) -> QFrame:
+        fc, _bg, panel, border = self._colors()
+        block: QFrame = QFrame()
+        block.setStyleSheet(
+            f"QFrame {{ background: {panel}; border: 1px solid {border}; border-radius: 10px; }}")
+        lay: QVBoxLayout = QVBoxLayout(block)
+        lay.setContentsMargins(16, 12, 16, 14)
+        lay.setSpacing(6)
+        head: QLabel = QLabel(title)
+        head.setFont(QFont("Microsoft YaHei", 11, QFont.Bold))  # type: ignore
+        head.setStyleSheet(f"color: {fc}; opacity: 0.55; border: none;")
+        lay.addWidget(head)
+        text: QLabel = QLabel(value)
+        text.setWordWrap(True)
+        text.setFont(QFont("Consolas", 12))  # type: ignore
+        text.setStyleSheet(f"color: {fc}; border: none;")
+        lay.addWidget(text)
+        return block
+
+
 class MspSpecDialog(QDialog):
-    """MSP 功能 / 信号的编辑对话框（新增与修改共用）。"""
+    """MSP 功能 / 信号的编辑窗口（大控件，方便一体机上操作）。"""
 
     def __init__(self, kind: str, spec: Optional[Dict],
                  theme_manager: Optional[ThemeManager] = None,
@@ -865,110 +995,169 @@ class MspSpecDialog(QDialog):
         self._builtin: bool = bool(self._spec.get('builtin'))
         self.setWindowTitle(('功能' if kind == 'tool' else '信号') +
                             ('设置' if self._builtin else '编辑'))
-        self.setMinimumWidth(480)
+        self.setMinimumSize(680, 600)
+        self.setWindowFlags(Qt.Window | Qt.WindowCloseButtonHint | Qt.WindowTitleHint)  # type: ignore
         self._build()
 
-    def _msp_field_style(self) -> str:
-        """输入框样式（跟随主题）。"""
-        fc: str = self._theme.font_color if self._theme else '#212121'
+    def _colors(self) -> tuple:
         dark: bool = bool(self._theme and self._theme.theme == 'darkcolor')
-        bg: str = '#2d2d2d' if dark else '#FFFFFF'
-        border: str = 'rgba(255,255,255,0.14)' if dark else 'rgba(0,0,0,0.14)'
-        return (f'QLineEdit {{ color: {fc}; background-color: {bg};'
-                f' border: 1px solid {border}; border-radius: 6px; padding: 6px 10px; }}'
-                f'QLineEdit:focus {{ border-color: #2196F3; }}')
+        fc: str = self._theme.font_color if self._theme else '#212121'
+        bg: str = '#252526' if dark else '#FAFAFA'
+        field_bg: str = '#2d2d2d' if dark else '#FFFFFF'
+        border: str = 'rgba(255,255,255,0.16)' if dark else 'rgba(0,0,0,0.14)'
+        return fc, bg, field_bg, border
+
+    def _field_style(self) -> str:
+        fc, _bg, field_bg, border = self._colors()
+        return (f'QLineEdit, QTextEdit {{ color: {fc}; background-color: {field_bg};'
+                f' border: 1px solid {border}; border-radius: 10px; padding: 10px 14px;'
+                f' font-size: 15px; }}'
+                f'QLineEdit:focus, QTextEdit:focus {{ border-color: #2196F3; }}')
 
     def _build(self) -> None:
-        from msp_catalog import (NAME_RE, next_event_path, valid_trigger)
+        from msp_catalog import NAME_RE, next_event_path, valid_trigger
 
-        fc: str = self._theme.font_color if self._theme else '#212121'
-        lay: QVBoxLayout = QVBoxLayout(self)
-        lay.setContentsMargins(20, 18, 20, 16)
-        lay.setSpacing(10)
+        fc, bg, _field_bg, _border = self._colors()
+        self.setStyleSheet(f"QDialog {{ background: {bg}; }}")
 
-        def row(label: str, widget: QWidget) -> None:
-            line: QHBoxLayout = QHBoxLayout()
-            line.setSpacing(10)
+        outer: QVBoxLayout = QVBoxLayout(self)
+        outer.setContentsMargins(24, 22, 24, 18)
+        outer.setSpacing(12)
+
+        def add_row(label: str, widget: QWidget) -> None:
+            row: QHBoxLayout = QHBoxLayout()
+            row.setSpacing(12)
             tag: QLabel = QLabel(label)
-            tag.setFixedWidth(76)
+            tag.setFixedWidth(96)
+            tag.setFont(QFont("Microsoft YaHei", 12))  # type: ignore
             tag.setStyleSheet(f"color: {fc};")
-            line.addWidget(tag)
-            line.addWidget(widget, 1)
-            lay.addLayout(line)
+            row.addWidget(tag)
+            row.addWidget(widget, 1)
+            outer.addLayout(row)
 
         self._name_edit: QLineEdit = QLineEdit(str(self._spec.get('name') or ''))
         self._name_edit.setPlaceholderText('小写字母/数字/._-，例如 my-event')
         self._name_edit.setEnabled(not self._builtin)
-        self._name_edit.setStyleSheet(self._msp_field_style())
-        row('名称', self._name_edit)
+        self._name_edit.setMinimumHeight(44)
+        self._name_edit.setStyleSheet(self._field_style())
+        add_row('名称', self._name_edit)
 
         self._desc_edit: QLineEdit = QLineEdit(str(self._spec.get('desc') or ''))
-        self._desc_edit.setStyleSheet(self._msp_field_style())
-        row('说明', self._desc_edit)
+        self._desc_edit.setPlaceholderText('一句话说明这个工具/信号做什么')
+        self._desc_edit.setMinimumHeight(44)
+        self._desc_edit.setStyleSheet(self._field_style())
+        add_row('说明', self._desc_edit)
 
         if self._kind == 'tool':
-            self._params_edit: QLineEdit = QLineEdit(str(self._spec.get('params') or ''))
-            self._params_edit.setStyleSheet(self._msp_field_style())
-            row('参数', self._params_edit)
-            self._returns_edit: QLineEdit = QLineEdit(str(self._spec.get('returns') or ''))
-            self._returns_edit.setStyleSheet(self._msp_field_style())
-            row('返回', self._returns_edit)
+            self._params_edit: QTextEdit = QTextEdit()
+            self._params_edit.setPlainText(str(self._spec.get('params') or ''))
+            self._params_edit.setPlaceholderText('每行一个参数：名称：类型，说明')
+            self._params_edit.setFixedHeight(96)
+            self._params_edit.setStyleSheet(self._field_style())
+            add_row('参数', self._params_edit)
+
+            self._returns_edit: QTextEdit = QTextEdit()
+            self._returns_edit.setPlainText(str(self._spec.get('returns') or ''))
+            self._returns_edit.setPlaceholderText('每行一个返回字段：名称：说明')
+            self._returns_edit.setFixedHeight(96)
+            self._returns_edit.setStyleSheet(self._field_style())
+            add_row('返回', self._returns_edit)
         else:
-            self._payload_edit: QLineEdit = QLineEdit(str(self._spec.get('payload') or ''))
-            self._payload_edit.setStyleSheet(self._msp_field_style())
-            row('载荷', self._payload_edit)
+            self._payload_edit: QTextEdit = QTextEdit()
+            self._payload_edit.setPlainText(str(self._spec.get('payload') or ''))
+            self._payload_edit.setPlaceholderText('每行一个字段：名称：说明')
+            self._payload_edit.setFixedHeight(96)
+            self._payload_edit.setStyleSheet(self._field_style())
+            add_row('载荷', self._payload_edit)
+
+            trigger_box: QWidget = QWidget()
+            trigger_box.setStyleSheet("background: transparent;")
+            tb: QVBoxLayout = QVBoxLayout(trigger_box)
+            tb.setContentsMargins(0, 0, 0, 0)
+            tb.setSpacing(8)
             self._trigger_edit: QLineEdit = QLineEdit(str(self._spec.get('trigger') or ''))
-            self._trigger_edit.setPlaceholderText('HH:MM，留空表示只在课程切换时由代码触发')
-            self._trigger_edit.setStyleSheet(self._msp_field_style())
-            row('触发', self._trigger_edit)
+            self._trigger_edit.setPlaceholderText('HH:MM，留空表示不自动触发')
+            self._trigger_edit.setMinimumHeight(44)
+            self._trigger_edit.setStyleSheet(self._field_style())
+            tb.addWidget(self._trigger_edit)
+
+            preset_row: QHBoxLayout = QHBoxLayout()
+            preset_row.setSpacing(8)
+            for text in ('08:00', '10:15', '12:00', '18:00', '23:00'):
+                chip: QPushButton = QPushButton(text)
+                chip.setMinimumSize(82, 40)
+                chip.setFont(QFont("Consolas", 12))  # type: ignore
+                chip.setCursor(Qt.PointingHandCursor)  # type: ignore
+                chip.setStyleSheet(
+                    f"QPushButton {{ color: {fc}; background: transparent;"
+                    f" border: 1px solid {fc}; border-radius: 8px; opacity: 0.7; }}")
+                chip.clicked.connect(lambda _=False, t=text: self._trigger_edit.setText(t))
+                preset_row.addWidget(chip)
+            preset_row.addStretch()
+            tb.addLayout(preset_row)
+            add_row('触发', trigger_box)
 
         switch_row: QHBoxLayout = QHBoxLayout()
-        switch_row.setSpacing(10)
+        switch_row.setSpacing(12)
         switch_label: QLabel = QLabel('启用')
-        switch_label.setFixedWidth(76)
+        switch_label.setFixedWidth(96)
+        switch_label.setFont(QFont("Microsoft YaHei", 12))  # type: ignore
         switch_label.setStyleSheet(f"color: {fc};")
         switch_row.addWidget(switch_label)
         self._enabled_switch: ToggleSwitch = ToggleSwitch()
         self._enabled_switch.setChecked(bool(self._spec.get('enabled', True)))
         switch_row.addWidget(self._enabled_switch)
         switch_row.addStretch()
-        lay.addLayout(switch_row)
+        outer.addLayout(switch_row)
 
         hint_text: str = (
-            '内置功能由代码实现，只能改说明或停用，不能改名字。'
+            '内置项由代码实现：可以改说明、可以停用，名称不能改。'
             if self._builtin else
-            ('新增的功能会注册成占位工具，调用时返回「尚未实现」。'
+            ('新增的功能会注册成占位工具，被调用时返回「尚未实现」。'
              if self._kind == 'tool' else
-             f'新增信号会发布到 {next_event_path(str(self._spec.get("name") or "名称"))}，'
+             f'发布路径：{next_event_path(str(self._spec.get("name") or "名称"))}；'
              '填了触发时间就会每天到点发布。')
         )
         hint: QLabel = QLabel(hint_text)
         hint.setWordWrap(True)
+        hint.setFont(QFont("Microsoft YaHei", 10))  # type: ignore
         hint.setStyleSheet(f"color: {fc}; opacity: 0.6;")
-        lay.addWidget(hint)
+        outer.addWidget(hint)
+        outer.addStretch()
 
         btn_row: QHBoxLayout = QHBoxLayout()
+        btn_row.setSpacing(14)
         btn_row.addStretch()
-        cancel: QPushButton = QPushButton('取消')
+        cancel: QPushButton = QPushButton("取消")
+        save: QPushButton = QPushButton("保存")
+        for btn, primary in ((cancel, False), (save, True)):
+            btn.setMinimumSize(140, 48)
+            btn.setFont(QFont("Microsoft YaHei", 13, QFont.Bold))  # type: ignore
+            btn.setCursor(Qt.PointingHandCursor)  # type: ignore
+            if primary:
+                btn.setStyleSheet(
+                    "QPushButton { background: #1370F3; color: #FFFFFF; border: none;"
+                    " border-radius: 10px; } QPushButton:hover { background: #0B5BCB; }")
+            else:
+                btn.setStyleSheet(
+                    f"QPushButton {{ background: transparent; color: {fc};"
+                    f" border: 1px solid {fc}; border-radius: 10px; opacity: 0.8; }}")
         cancel.clicked.connect(self.reject)
-        save: QPushButton = QPushButton('保存')
         save.setDefault(True)
         save.clicked.connect(self._on_save)
         btn_row.addWidget(cancel)
         btn_row.addWidget(save)
-        lay.addLayout(btn_row)
+        outer.addLayout(btn_row)
 
         self._NAME_RE = NAME_RE
         self._valid_trigger = valid_trigger
 
     def _on_save(self) -> None:
         name: str = self._name_edit.text().strip()
-        if not self._builtin:
-            if not self._NAME_RE.match(name):
-                QMessageBox.warning(self, '名称不合法',
-                                    '名称只能用小写字母、数字、点、下划线或短横线，'
-                                    '最长 63 个字符。')
-                return
+        if not self._builtin and not self._NAME_RE.match(name):
+            QMessageBox.warning(self, '名称不合法',
+                                '名称只能用小写字母、数字、点、下划线或短横线，最长 63 个字符。')
+            return
         if self._kind == 'signal':
             trigger: str = self._trigger_edit.text().strip()
             if trigger and not self._valid_trigger(trigger):
@@ -984,10 +1173,10 @@ class MspSpecDialog(QDialog):
         spec['desc'] = self._desc_edit.text().strip()
         spec['enabled'] = self._enabled_switch.isChecked()
         if self._kind == 'tool':
-            spec['params'] = self._params_edit.text().strip()
-            spec['returns'] = self._returns_edit.text().strip()
+            spec['params'] = self._params_edit.toPlainText().strip()
+            spec['returns'] = self._returns_edit.toPlainText().strip()
         else:
-            spec['payload'] = self._payload_edit.text().strip()
+            spec['payload'] = self._payload_edit.toPlainText().strip()
             spec['trigger'] = self._trigger_edit.text().strip()
         return spec
 
@@ -2100,7 +2289,11 @@ class SettingsWindow(ThemedWidget):
 
     def _build_msp_spec_card(self, title: str, hint_text: str,
                              specs: List[Dict], kind: str) -> QFrame:
-        """接口 / 信号列表卡片：每行「名称 + 说明 + 详情」。"""
+        """接口 / 信号卡片：表格布局（名称 / 说明 / 操作）。
+
+        沿用原 KnotLink 设置页的表格控件：表头 + 每行右侧三个大按钮，
+        触摸屏上一排按钮各自独立，不容易点错。
+        """
         fc: str = self._theme.font_color
         card: QFrame = QFrame()
         card.setObjectName('knotlinkCard')
@@ -2109,77 +2302,91 @@ class SettingsWindow(ThemedWidget):
 
         box: QVBoxLayout = QVBoxLayout(card)
         box.setContentsMargins(20, 14, 20, 16)
-        box.setSpacing(8)
+        box.setSpacing(10)
 
+        header: QHBoxLayout = QHBoxLayout()
+        header.setSpacing(10)
         section_title: QLabel = QLabel(title)
         section_title.setFont(QFont("Microsoft YaHei", 15, QFont.Bold))  # type: ignore
         section_title.setStyleSheet(f"color: {fc}; background: transparent;")
+        header.addWidget(section_title, 1)
 
-        header_row: QHBoxLayout = QHBoxLayout()
-        header_row.setSpacing(10)
-        header_row.addWidget(section_title, 1)
         add_btn: QPushButton = QPushButton("＋ 新增")
         add_btn.setCursor(Qt.PointingHandCursor)  # type: ignore
-        add_btn.setFixedSize(84, 28)
+        add_btn.setFixedSize(96, 36)
         add_btn.setStyleSheet(self._get_appid_button_style())
         add_btn.clicked.connect(lambda _=False, k=kind: self._on_msp_add(k))
-        header_row.addWidget(add_btn)
-        box.addLayout(header_row)
+        header.addWidget(add_btn)
+        box.addLayout(header)
 
         hint: QLabel = QLabel(hint_text)
         hint.setFont(QFont("Microsoft YaHei", 10))
         hint.setStyleSheet(f"color: {fc}; background: transparent; opacity: 0.55;")
         box.addWidget(hint)
 
+        table: QTableWidget = QTableWidget()
+        table.setColumnCount(3)
+        table.setHorizontalHeaderLabels(["名称", "说明", "操作"])
+        table.setShowGrid(False)
+        table.setEditTriggers(QAbstractItemView.NoEditTriggers)  # type: ignore
+        table.setSelectionMode(QAbstractItemView.NoSelection)  # type: ignore
+        table.setFocusPolicy(Qt.NoFocus)  # type: ignore
+        table.verticalHeader().setVisible(False)
+        table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Fixed)  # type: ignore
+        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)  # type: ignore
+        table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Fixed)  # type: ignore
+        table.setColumnWidth(0, 210)
+        table.setColumnWidth(2, 216)
+        self._style_knotlink_table(table)
+
         for spec in specs:
-            row: QFrame = QFrame()
-            row.setStyleSheet("background: transparent; border: none;")
-            line: QHBoxLayout = QHBoxLayout(row)
-            line.setContentsMargins(0, 4, 0, 4)
-            line.setSpacing(8)
+            self._append_msp_row(table, spec, kind)
 
-            enabled: bool = bool(spec.get('enabled', True))
-            name_label: QLabel = QLabel(str(spec.get('name') or ''))
-            name_label.setFont(QFont("Consolas", 11))
-            name_label.setMinimumWidth(190)
-            name_label.setStyleSheet(
-                f"color: {fc}; background: transparent; opacity: {1.0 if enabled else 0.4};")
-            line.addWidget(name_label)
-
-            desc_label: QLabel = QLabel(str(spec.get('desc') or ''))
-            desc_label.setFont(QFont("Microsoft YaHei", 10))
-            desc_label.setStyleSheet(
-                f"color: {fc}; background: transparent; opacity: {0.75 if enabled else 0.35};")
-            line.addWidget(desc_label, stretch=1)
-
-            if not enabled:
-                off_tag: QLabel = QLabel("已停用")
-                off_tag.setStyleSheet("color: #E08A3C; background: transparent; font-size: 10px;")
-                line.addWidget(off_tag)
-
-            edit_btn: QPushButton = QPushButton("编辑")
-            edit_btn.setCursor(Qt.PointingHandCursor)  # type: ignore
-            edit_btn.setFixedSize(56, 28)
-            edit_btn.setStyleSheet(self._get_appid_button_style())
-            edit_btn.clicked.connect(
-                lambda _=False, s=dict(spec), k=kind: self._on_msp_edit(k, s))
-            line.addWidget(edit_btn)
-
-            del_btn: QPushButton = QPushButton("删除")
-            del_btn.setCursor(Qt.PointingHandCursor)  # type: ignore
-            del_btn.setFixedSize(56, 28)
-            del_btn.setStyleSheet(self._get_appid_button_style())
-            del_btn.clicked.connect(
-                lambda _=False, s=dict(spec), k=kind: self._on_msp_delete(k, s))
-            line.addWidget(del_btn)
-
-            box.addWidget(row)
-
-        if not specs:
-            empty: QLabel = QLabel("暂无")
-            empty.setStyleSheet(f"color: {fc}; background: transparent; opacity: 0.55;")
-            box.addWidget(empty)
+        header_h: int = table.horizontalHeader().sizeHint().height()
+        rows: int = max(1, len(specs))
+        table.setFixedHeight(max(38, header_h) + 58 * rows + 1)
+        table.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)  # type: ignore
+        box.addWidget(table)
         return card
+
+    def _append_msp_row(self, table: QTableWidget, spec: Dict, kind: str) -> None:
+        """向表格追加一行：名称 / 说明 / 操作（详情·编辑·删除）。"""
+        fc: str = self._theme.font_color
+        row: int = table.rowCount()
+        table.insertRow(row)
+        table.setRowHeight(row, 58)
+
+        enabled: bool = bool(spec.get('enabled', True))
+        name: str = str(spec.get('name') or '')
+        name_item: QTableWidgetItem = QTableWidgetItem(name)
+        name_item.setFont(QFont("Consolas", 11))
+        if not enabled:
+            name_item.setForeground(QBrush(QColor(fc)))
+            name_item.setText(name + "（已停用）")
+        table.setItem(row, 0, name_item)
+
+        desc_item: QTableWidgetItem = QTableWidgetItem(str(spec.get('desc') or ''))
+        desc_item.setFont(QFont("Microsoft YaHei", 10))
+        table.setItem(row, 1, desc_item)
+
+        ops: QWidget = QWidget()
+        ops.setStyleSheet("background: transparent;")
+        ops_layout: QHBoxLayout = QHBoxLayout(ops)
+        ops_layout.setContentsMargins(2, 6, 2, 6)
+        ops_layout.setSpacing(6)
+        for text, slot in (
+            ("详情", lambda _=False, s=dict(spec), k=kind: self._show_msp_spec(s, k)),
+            ("编辑", lambda _=False, s=dict(spec), k=kind: self._on_msp_edit(k, s)),
+            ("删除", lambda _=False, s=dict(spec), k=kind: self._on_msp_delete(k, s)),
+        ):
+            btn: QPushButton = QPushButton(text)
+            btn.setCursor(Qt.PointingHandCursor)  # type: ignore
+            btn.setFixedHeight(40)
+            btn.setMinimumWidth(64)
+            btn.setStyleSheet(self._get_appid_button_style())
+            btn.clicked.connect(slot)
+            ops_layout.addWidget(btn)
+        table.setCellWidget(row, 2, ops)
 
     def _msp_reload_page(self) -> None:
         """按最新清单重建 MSP 页（新增 / 编辑 / 删除之后调用）。"""
@@ -2251,16 +2458,11 @@ class SettingsWindow(ThemedWidget):
         self._msp_reload_page()
 
     def _show_msp_spec(self, spec: Dict, kind: str) -> None:
-        """弹窗展示某个工具 / 信号的参数说明。"""
-        name: str = str(spec.get('name') or '')
-        lines: List[str] = [f"名称：{name}", f"说明：{spec.get('desc') or '—'}"]
-        if kind == 'tool':
-            lines.append(f"参数：{spec.get('params') or '无'}")
-            lines.append(f"返回：{spec.get('returns') or '—'}")
-        else:
-            lines.append(f"载荷：{spec.get('payload') or '—'}")
-        QMessageBox.information(self, "接口详情" if kind == 'tool' else "信号详情",
-                                "\n\n".join(lines))
+        """打开详情子窗口（大字号、可滚动，方便一体机上点）。"""
+        dialog: MspSpecDetailDialog = MspSpecDetailDialog(
+            kind, spec, self._theme, self)
+        if dialog.exec() == QDialog.Accepted:  # type: ignore
+            self._on_msp_edit(kind, spec)
 
     def _on_msp_enabled_toggled(self, checked: bool) -> None:
         """写入 MSP 开关（重启课表生效）。"""
@@ -7474,6 +7676,10 @@ class SettingsWindow(ThemedWidget):
         logger.info("[SettingsWindow] 关闭事件 → 隐藏窗口")
         event.ignore()
         self.hide()
+        # 独立设置页模式（启动器 --settings 打开）：没有主程序在跑，关窗就该退出进程
+        if getattr(self, 'standalone', False):
+            logger.info("[SettingsWindow] 独立设置页模式 → 退出进程")
+            QApplication.quit()
 
 
 # ==================== 带主题背景色的对话框基类 ====================

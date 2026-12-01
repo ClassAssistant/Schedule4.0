@@ -400,6 +400,16 @@ class MSPBridge:
         cls._node = None
         if node is None:
             return
+        # 退出前先记下声明文件内容：MSP 的 node.stop() 会删掉它，
+        # 删掉后节点图里就再也看不到这个节点了。收尾后把它写回去，
+        # 让节点图显示成「离线」而不是凭空消失。
+        decl_path = Path(_nodes_dir()) / f'{cls.NODE_ID}.json'
+        decl_text: Optional[str] = None
+        try:
+            if decl_path.is_file():
+                decl_text = decl_path.read_text(encoding='utf-8')
+        except OSError:
+            decl_text = None
         try:
             if cls._time_manager is not None:
                 try:
@@ -410,6 +420,12 @@ class MSPBridge:
             logger.info("[MSP] 课表节点已停止")
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[MSP] 节点停止失败（忽略）：{e}")
+        if decl_text:
+            try:
+                decl_path.write_text(decl_text, encoding='utf-8')
+                logger.info(f"[MSP] 已保留节点声明（显示为离线）：{decl_path}")
+            except OSError as exc:
+                logger.warning(f"[MSP] 保留节点声明失败（忽略）：{exc}")
 
     # ================================================================
     #  工具实现 —— 供 _tool_* 模块级函数调用
