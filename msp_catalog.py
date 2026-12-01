@@ -38,13 +38,15 @@ NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$')
 TIME_RE = re.compile(r'^([01]?\d|2[0-3]):([0-5]\d)$')
 
 TRIGGER_TYPES: Tuple[str, ...] = ('at_time', 'class_start', 'class_end',
-                                  'lesson_start', 'lesson_end', 'day_start')
+                                  'lesson_start', 'lesson_end', 'lesson_before',
+                                  'day_start')
 TRIGGER_LABELS: Dict[str, str] = {
     'at_time': '每天固定时间',
     'class_start': '上课时',
     'class_end': '下课时',
     'lesson_start': '某节课开始',
     'lesson_end': '某节课结束',
+    'lesson_before': '某节课开始前 N 分钟',
     'day_start': '每天首次运行后',
 }
 TYPE_LABELS: Dict[str, str] = {
@@ -310,6 +312,12 @@ def _fix_trigger(raw: Any) -> Optional[Dict[str, Any]]:
         trigger['time'] = text
     if ttype in ('lesson_start', 'lesson_end') and isinstance(raw.get('period'), int):
         trigger['period'] = raw['period']
+    if ttype == 'lesson_before':
+        if not isinstance(raw.get('minutes'), int):
+            return None
+        trigger['minutes'] = raw['minutes']
+        if isinstance(raw.get('period'), int):
+            trigger['period'] = raw['period']
     return trigger
 
 

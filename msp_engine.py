@@ -314,8 +314,12 @@ def validate_spec(spec: Dict[str, Any], kind: str) -> List[str]:
         trigger = spec.get('trigger') or {}
         ttype = str(trigger.get('type') or '')
         if ttype not in ('at_time', 'class_start', 'class_end',
-                         'lesson_start', 'lesson_end', 'day_start'):
+                         'lesson_start', 'lesson_end', 'lesson_before', 'day_start'):
             errors.append(f'未知的触发类型：{ttype or "(空)"}')
         elif ttype in ('at_time', 'day_start') and parse_clock(trigger.get('time')) is None:
             errors.append('触发时间要写成 HH:MM')
+        elif ttype == 'lesson_before':
+            minutes = trigger.get('minutes')
+            if not isinstance(minutes, int) or minutes <= 0:
+                errors.append('课前提醒需要设置提前分钟数')
     return errors

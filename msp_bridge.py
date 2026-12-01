@@ -273,6 +273,9 @@ class MSPBridge:
     #: 最近一次检测到的课时对象
     _current_lesson_cache: Optional[Dict[str, Any]] = None
 
+    #: 课前提醒已触发的记录（信号名|课时|日期）
+    _fired_before: Any = None
+
     # ================================================================
     #  生命周期
     # ================================================================
@@ -734,6 +737,7 @@ class MSPBridge:
         try:
             cls._fire_custom_signals('at_time', time_str)
             cls._fire_custom_signals('day_start', time_str)
+            cls._fire_lesson_before(time_str)
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[MSP] 发布自定义事件失败（忽略）：{e}")
 
@@ -787,6 +791,69 @@ class MSPBridge:
                 logger.info(f"[MSP] ▶ 发布自定义信号 {path}：{payload}")
             except Exception as exc:  # noqa: BLE001
                 logger.warning(f"[MSP] 发布信号 {path} 失败（忽略）：{exc}")
+
+    @classmethod
+    def _fire_lesson_before(cls, time_str: str) -> None:
+        """课前 N 分钟提醒：到点给每个符合条件的课时广播一次。"""
+        from msp_catalog import enabled_signals, load_catalog, next_event_path
+        from msp_engine import lessons_of_day, now_datetime, run_signal
+
+        node: Any = cls._node
+        if node is None:
+            return
+        if cls._fired_before is None:
+            cls._fired_before = set()
+
+        now = now_datetime(cls._debug_config)
+        day = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday',
+               'Saturday', 'Sunday'][now.weekday()]
+        try:
+            lessons = lessons_of_day(cls._schedule_data, day, now)
+            catalog = load_catalog()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"[MSP] 课前提醒准备失败（忽略）：{exc}")
+            return
+
+        now_minutes = now.hour * 60 + now.minute
+        for spec in enabled_signals(catalog):
+            if str(spec.get('kind') or 'builtin') == 'builtin':
+                continue
+            trigger = spec.get('trigger') or {}
+            if str(trigger.get('type') or '') != 'lesson_before':
+                continue
+            try:
+                minutes = int(trigger.get('minutes') or 5)
+            except (TypeError, ValueError):
+                continue
+            period = int(trigger.get('period') or 0)
+            name = str(spec.get('name') or '')
+
+            for lesson in lessons:
+                if period and int(lesson.get('period') or 0) != period:
+                    continue
+                start = parse_clock(lesson.get('start'))
+                if start is None:
+                    continue
+                left = (start.hour * 60 + start.minute) - now_minutes
+                if left != minutes:
+                    continue
+                fire_key = f'{name}|{lesson.get("key")}|{now:%Y-%m-%d}'
+                if fire_key in cls._fired_before:
+                    continue
+                event = {'type': 'lesson_before', 'trigger_time': time_str,
+                         'lesson': lesson, 'minutes': minutes}
+                payload = run_signal(spec, event, cls._schedule_data, cls._debug_config)
+                if payload.get('status') != 'ok':
+                    logger.warning(f"[MSP] 课前提醒 {name} 执行失败：{payload.get('message')}")
+                    continue
+                payload.pop('status', None)
+                path = next_event_path(name)
+                try:
+                    node.publish(path, payload)
+                    cls._fired_before.add(fire_key)
+                    logger.info(f"[MSP] ▶ 课前提醒 {path}：{payload}")
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(f"[MSP] 发布 {path} 失败（忽略）：{exc}")
 
     @classmethod
     def _current_lesson(cls) -> Optional[Dict[str, Any]]:

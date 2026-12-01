@@ -2219,6 +2219,9 @@ class SettingsWindow(ThemedWidget):
         # ---- 事件系统（放在对外接口上面）----
         inner_layout.addWidget(self._build_event_section_card())
 
+        # ---- 快速添加（模板）----
+        inner_layout.addWidget(self._build_msp_template_card())
+
         inner_layout.addWidget(self._build_msp_spec_card(
             "对外接口（工具）",
             "其他 MSP 节点连上本机后可以调用这些工具",
@@ -2234,6 +2237,95 @@ class SettingsWindow(ThemedWidget):
         layout.addWidget(scroll)
         QScroller.grabGesture(scroll, QScroller.LeftMouseButtonGesture)  # type: ignore
         return page
+
+    def _get_template_button_style(self) -> str:
+        """快速添加按钮：做成小卡片的样子，一眼看得出能点。"""
+        fc: str = self._theme.font_color
+        dark: bool = self._theme.theme == 'darkcolor'
+        bg: str = 'rgba(255,255,255,0.06)' if dark else '#FFFFFF'
+        border: str = 'rgba(255,255,255,0.16)' if dark else 'rgba(0,0,0,0.10)'
+        return (f'QPushButton {{ color: {fc}; background: {bg};'
+                f' border: 1px solid {border}; border-radius: 10px;'
+                f' padding: 10px 14px; font-size: 13px; }}'
+                f'QPushButton:hover {{ border-color: #1370F3; }}'
+                f'QPushButton:pressed {{ background: rgba(19,112,243,0.12); }}')
+
+    def _build_msp_template_card(self) -> QFrame:
+        """快速添加：点一个模板、选两个下拉，就能造出一个功能或提醒。"""
+        from msp_templates import TEMPLATES
+
+        fc: str = self._theme.font_color
+        card: QFrame = QFrame()
+        card.setObjectName('knotlinkCard')
+        card.setStyleSheet(self._get_knotlink_card_style())
+        card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)  # type: ignore
+
+        box: QVBoxLayout = QVBoxLayout(card)
+        box.setContentsMargins(20, 14, 20, 16)
+        box.setSpacing(8)
+
+        title: QLabel = QLabel("快速添加")
+        title.setFont(QFont("Microsoft YaHei", 15, QFont.Bold))  # type: ignore
+        title.setStyleSheet(f"color: {fc}; background: transparent;")
+        box.addWidget(title)
+
+        hint: QLabel = QLabel("点一下就能加，不用写任何表达式")
+        hint.setFont(QFont("Microsoft YaHei", 10))
+        hint.setStyleSheet(f"color: {fc}; background: transparent; opacity: 0.55;")
+        box.addWidget(hint)
+
+        for kind, label in (('signal', '提醒（广播）'), ('tool', '查询（其他插件来问）')):
+            items = [t for t in TEMPLATES if t['kind'] == kind]
+            if not items:
+                continue
+            group: QLabel = QLabel(label)
+            group.setStyleSheet(f"color: {fc}; background: transparent; opacity: 0.6; margin-top: 4px;")
+            box.addWidget(group)
+
+            grid: QGridLayout = QGridLayout()
+            grid.setSpacing(8)
+            for index, template in enumerate(items):
+                btn: QPushButton = QPushButton(str(template['title']))
+                btn.setCursor(Qt.PointingHandCursor)  # type: ignore
+                btn.setMinimumHeight(46)
+                btn.setToolTip(str(template.get('desc') or ''))
+                btn.setStyleSheet(self._get_template_button_style())
+                btn.clicked.connect(
+                    lambda _=False, tid=str(template['id']): self._on_msp_template(tid))
+                grid.addWidget(btn, index // 3, index % 3)
+            box.addLayout(grid)
+        return card
+
+    def _on_msp_template(self, template_id: str) -> None:
+        """按模板生成一个条目并加入清单。"""
+        from msp_catalog import find_item, load_catalog, save_catalog
+        from msp_editor import MspTemplateDialog
+        from msp_templates import build, find_template, subject_names
+
+        template = find_template(template_id)
+        if template is None:
+            return
+        curriculum = getattr(self._schedule_data, 'curriculum_data', {}) or {}
+        dialog: MspTemplateDialog = MspTemplateDialog(
+            template, subject_names(curriculum), self._theme, self)
+        if not dialog.exec():
+            return
+        spec = build(template_id, dialog.params())
+        if not spec:
+            return
+
+        doc: Dict = load_catalog()
+        key: str = 'signals' if template['kind'] == 'signal' else 'tools'
+        base_name: str = str(spec.get('name') or 'item')
+        name: str = base_name
+        suffix: int = 2
+        while find_item(doc, str(template['kind']), name) is not None:
+            name = f'{base_name}-{suffix}'
+            suffix += 1
+        spec['name'] = name
+        doc[key].append(spec)
+        save_catalog(doc)
+        self._msp_reload_page()
 
     def _build_msp_node_card(self, st: Dict) -> QFrame:
         """节点信息卡片：id / 状态 / endpoint / 注册目录 / 启用开关。"""

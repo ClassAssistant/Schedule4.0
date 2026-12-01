@@ -864,3 +864,130 @@ class MspImportDialog(QDialog):
         out['signals'] = [s for s in (self._bundle.get('signals') or [])
                           if ('signal', str(s.get('name'))) in chosen]
         return out
+
+class MspTemplateDialog(QDialog):
+    """模板参数：全部用下拉/预设，最多填一行文字。"""
+
+    def __init__(self, template: Dict[str, Any], subjects: Optional[List[str]] = None,
+                 theme_manager: Any = None, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._template = template
+        self._subjects = subjects or []
+        self._theme = theme_manager
+        self._editors: Dict[str, Any] = {}
+        self.setWindowTitle(str(template.get('title') or '添加'))
+        self.setMinimumSize(560, 380)
+        self.setWindowFlags(Qt.Window | Qt.WindowCloseButtonHint | Qt.WindowTitleHint)  # type: ignore
+        self._build()
+
+    def _colors(self) -> tuple:
+        dark = bool(self._theme and getattr(self._theme, 'theme', '') == 'darkcolor')
+        fc = getattr(self._theme, 'font_color', '#212121') if self._theme else '#212121'
+        bg = '#252526' if dark else '#FAFAFA'
+        panel = '#2d2d2d' if dark else '#FFFFFF'
+        border = 'rgba(255,255,255,0.14)' if dark else 'rgba(0,0,0,0.12)'
+        return fc, bg, panel, border
+
+    def _field_style(self) -> str:
+        fc, _bg, panel, border = self._colors()
+        return (f'QLineEdit, QComboBox {{ color: {fc}; background: {panel};'
+                f' border: 1px solid {border}; border-radius: 8px; padding: 8px 12px;'
+                f' font-size: 14px; min-height: 26px; }}')
+
+    def _build(self) -> None:
+        fc, bg, _panel, _border = self._colors()
+        self.setStyleSheet(f'QDialog {{ background: {bg}; }}')
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(22, 18, 22, 16)
+        outer.setSpacing(12)
+
+        title = QLabel(str(self._template.get('title') or ''))
+        title.setFont(QFont('Microsoft YaHei', 16, QFont.Bold))  # type: ignore
+        title.setStyleSheet(f'color: {fc};')
+        outer.addWidget(title)
+
+        desc = QLabel(str(self._template.get('desc') or ''))
+        desc.setWordWrap(True)
+        desc.setStyleSheet(f'color: {fc}; opacity: 0.65;')
+        outer.addWidget(desc)
+
+        for param in self._template.get('params') or []:
+            row = QHBoxLayout()
+            row.setSpacing(10)
+            label = QLabel(str(param.get('label') or param['key']))
+            label.setFixedWidth(110)
+            label.setStyleSheet(f'color: {fc};')
+            row.addWidget(label)
+
+            kind = str(param.get('type') or 'text')
+            default = str(param.get('default') or '')
+            if kind == 'enum':
+                combo = QComboBox()
+                values = param.get('values') or []
+                labels = param.get('labels') or values
+                for value, text_value in zip(values, labels):
+                    combo.addItem(str(text_value), str(value))
+                index = combo.findData(default)
+                if index >= 0:
+                    combo.setCurrentIndex(index)
+                combo.setStyleSheet(self._field_style())
+                row.addWidget(combo, 1)
+                self._editors[param['key']] = combo
+            elif kind == 'subject':
+                combo = QComboBox()
+                for name in self._subjects:
+                    combo.addItem(name, name)
+                if not self._subjects:
+                    combo.addItem('（课表里没有科目）', '')
+                index = combo.findData(default)
+                if index < 0 and self._subjects:
+                    combo.setCurrentIndex(0)
+                elif index >= 0:
+                    combo.setCurrentIndex(index)
+                combo.setStyleSheet(self._field_style())
+                row.addWidget(combo, 1)
+                self._editors[param['key']] = combo
+            else:
+                edit = QLineEdit(default)
+                edit.setStyleSheet(self._field_style())
+                row.addWidget(edit, 1)
+                for preset in param.get('presets') or []:
+                    chip = QPushButton(str(preset))
+                    chip.setMinimumHeight(38)
+                    chip.setCursor(Qt.PointingHandCursor)  # type: ignore
+                    chip.setStyleSheet(
+                        f'QPushButton {{ color: {fc}; border: 1px solid {fc};'
+                        ' border-radius: 8px; background: transparent; opacity: 0.7; }')
+                    chip.clicked.connect(lambda _=False, t=str(preset), e=edit: e.setText(t))
+                    row.addWidget(chip)
+                self._editors[param['key']] = edit
+            outer.addLayout(row)
+
+        outer.addStretch()
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        cancel = QPushButton('取消')
+        ok = QPushButton('添加')
+        for btn, primary in ((cancel, False), (ok, True)):
+            btn.setMinimumSize(130, 46)
+            btn.setFont(QFont('Microsoft YaHei', 12, QFont.Bold))  # type: ignore
+            if primary:
+                btn.setStyleSheet('QPushButton { background: #1370F3; color: #fff;'
+                                  ' border: none; border-radius: 10px; }')
+            else:
+                btn.setStyleSheet(f'QPushButton {{ color: {fc}; border: 1px solid {fc};'
+                                  ' border-radius: 10px; background: transparent; }')
+        cancel.clicked.connect(self.reject)
+        ok.clicked.connect(self.accept)
+        buttons.addWidget(cancel)
+        buttons.addWidget(ok)
+        outer.addLayout(buttons)
+
+    def params(self) -> Dict[str, Any]:
+        out: Dict[str, Any] = {}
+        for key, widget in self._editors.items():
+            if isinstance(widget, QComboBox):
+                out[key] = widget.currentData()
+            else:
+                out[key] = widget.text().strip()
+        return out
