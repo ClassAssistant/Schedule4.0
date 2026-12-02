@@ -2068,17 +2068,16 @@ class SettingsWindow(ThemedWidget):
         # ---- 事件系统（放在对外接口上面）----
         inner_layout.addWidget(self._build_event_section_card())
 
-        # ---- 快速添加（模板）----
-        inner_layout.addWidget(self._build_msp_template_card())
-
         inner_layout.addWidget(self._build_msp_spec_card(
             "对外接口（工具）",
             "其他 MSP 节点连上本机后可以调用这些工具",
             st.get('allTools') or [], kind='tool'))
+        signal_items: List[Dict] = list(st.get('allSignals') or [])
+        signal_items.extend(self._event_signal_items(st.get('allSignals') or []))
         inner_layout.addWidget(self._build_msp_spec_card(
             "对外信号",
-            "课表在上下课状态切换时发布，对端用 schedule.** 即可订阅",
-            st.get('allSignals') or [], kind='signal'))
+            "上下课信号 + 事件系统的规则信号，对端用 schedule.** 即可订阅",
+            signal_items, kind='signal'))
 
         inner_layout.addStretch()
 
@@ -2086,95 +2085,6 @@ class SettingsWindow(ThemedWidget):
         layout.addWidget(scroll)
         QScroller.grabGesture(scroll, QScroller.LeftMouseButtonGesture)  # type: ignore
         return page
-
-    def _get_template_button_style(self) -> str:
-        """快速添加按钮：做成小卡片的样子，一眼看得出能点。"""
-        fc: str = self._theme.font_color
-        dark: bool = self._theme.theme == 'darkcolor'
-        bg: str = 'rgba(255,255,255,0.06)' if dark else '#FFFFFF'
-        border: str = 'rgba(255,255,255,0.16)' if dark else 'rgba(0,0,0,0.10)'
-        return (f'QPushButton {{ color: {fc}; background: {bg};'
-                f' border: 1px solid {border}; border-radius: 10px;'
-                f' padding: 10px 14px; font-size: 13px; }}'
-                f'QPushButton:hover {{ border-color: #1370F3; }}'
-                f'QPushButton:pressed {{ background: rgba(19,112,243,0.12); }}')
-
-    def _build_msp_template_card(self) -> QFrame:
-        """快速添加：点一个模板、选两个下拉，就能造出一个功能或提醒。"""
-        from msp_templates import TEMPLATES
-
-        fc: str = self._theme.font_color
-        card: QFrame = QFrame()
-        card.setObjectName('mspCard')
-        card.setStyleSheet(self._get_card_style())
-        card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)  # type: ignore
-
-        box: QVBoxLayout = QVBoxLayout(card)
-        box.setContentsMargins(20, 14, 20, 16)
-        box.setSpacing(8)
-
-        title: QLabel = QLabel("快速添加")
-        title.setFont(QFont("Microsoft YaHei", 15, QFont.Bold))  # type: ignore
-        title.setStyleSheet(f"color: {fc}; background: transparent;")
-        box.addWidget(title)
-
-        hint: QLabel = QLabel("点一下就能加，不用写任何表达式")
-        hint.setFont(QFont("Microsoft YaHei", 10))
-        hint.setStyleSheet(f"color: {fc}; background: transparent; opacity: 0.55;")
-        box.addWidget(hint)
-
-        for kind, label in (('signal', '提醒（广播）'), ('tool', '查询（其他插件来问）')):
-            items = [t for t in TEMPLATES if t['kind'] == kind]
-            if not items:
-                continue
-            group: QLabel = QLabel(label)
-            group.setStyleSheet(f"color: {fc}; background: transparent; opacity: 0.6; margin-top: 4px;")
-            box.addWidget(group)
-
-            grid: QGridLayout = QGridLayout()
-            grid.setSpacing(8)
-            for index, template in enumerate(items):
-                btn: QPushButton = QPushButton(str(template['title']))
-                btn.setCursor(Qt.PointingHandCursor)  # type: ignore
-                btn.setMinimumHeight(46)
-                btn.setToolTip(str(template.get('desc') or ''))
-                btn.setStyleSheet(self._get_template_button_style())
-                btn.clicked.connect(
-                    lambda _=False, tid=str(template['id']): self._on_msp_template(tid))
-                grid.addWidget(btn, index // 3, index % 3)
-            box.addLayout(grid)
-        return card
-
-    def _on_msp_template(self, template_id: str) -> None:
-        """按模板生成一个条目并加入清单。"""
-        from msp_catalog import find_item, load_catalog, save_catalog
-        from msp_editor import MspTemplateDialog
-        from msp_templates import build, find_template, subject_names
-
-        template = find_template(template_id)
-        if template is None:
-            return
-        curriculum = getattr(self._schedule_data, 'curriculum_data', {}) or {}
-        dialog: MspTemplateDialog = MspTemplateDialog(
-            template, subject_names(curriculum), self._theme, self)
-        if not dialog.exec():
-            return
-        spec = build(template_id, dialog.params())
-        if not spec:
-            return
-
-        doc: Dict = load_catalog()
-        key: str = 'signals' if template['kind'] == 'signal' else 'tools'
-        base_name: str = str(spec.get('name') or 'item')
-        name: str = base_name
-        suffix: int = 2
-        while find_item(doc, str(template['kind']), name) is not None:
-            name = f'{base_name}-{suffix}'
-            suffix += 1
-        spec['name'] = name
-        doc[key].append(spec)
-        save_catalog(doc)
-        self._msp_reload_page()
 
     def _build_msp_node_card(self, st: Dict) -> QFrame:
         """节点信息卡片：id / 状态 / endpoint / 注册目录 / 启用开关。"""
@@ -2350,6 +2260,7 @@ class SettingsWindow(ThemedWidget):
         ops_layout: QHBoxLayout = QHBoxLayout(ops)
         ops_layout.setContentsMargins(2, 6, 2, 6)
         ops_layout.setSpacing(6)
+        is_event = str(spec.get('kind') or '') == 'event'
         for text, slot in (
             ("详情", lambda _=False, s=dict(spec), k=kind: self._show_msp_spec(s, k)),
             ("编辑", lambda _=False, s=dict(spec), k=kind: self._on_msp_edit(k, s)),
@@ -2361,7 +2272,11 @@ class SettingsWindow(ThemedWidget):
             btn.setMinimumWidth(64)
             btn.setStyleSheet(self._get_appid_button_style())
             btn.clicked.connect(slot)
-            if not MSP_EDITING_ENABLED:
+            # 详情始终可用；编辑 / 删除仍按开关禁用；事件规则的编辑在事件系统里
+            if is_event and text != '详情':
+                btn.setEnabled(False)
+                btn.setToolTip('事件规则请在「事件系统」卡片里编辑')
+            elif text != '详情' and not MSP_EDITING_ENABLED:
                 btn.setEnabled(False)
                 btn.setToolTip('编辑入口暂时关闭（正在做更简单的模板化编辑）')
             ops_layout.addWidget(btn)
@@ -2438,9 +2353,92 @@ class SettingsWindow(ThemedWidget):
         save_catalog(doc)
         self._msp_reload_page()
 
+    def _event_signal_items(self, existing: List[Dict]) -> List[Dict]:
+        """把事件规则包装成「对外信号」里的只读行。"""
+        try:
+            from msp_bridge import MSPBridge
+
+            rules = MSPBridge._event_rules()
+        except Exception:  # noqa: BLE001
+            return []
+        known = {str(s.get('name') or '') for s in existing or []}
+        items: List[Dict] = []
+        for rule in rules:
+            path = MSPBridge.event_signal_path(rule)
+            if path in known:
+                continue
+            items.append({
+                'name': path,
+                'kind': 'event',
+                'enabled': True,
+                'desc': str(rule.get('desc') or rule.get('name') or '事件信号'),
+                'rule': dict(rule),
+                'trigger': {'type': 'event_rule'},
+                'payload': [
+                    {'name': 'event', 'type': 'string', 'desc': '事件变量名'},
+                    {'name': 'name', 'type': 'string', 'desc': '事件名称'},
+                    {'name': 'triggerTime', 'type': 'time', 'desc': '触发时间'},
+                ],
+                'impl': {},
+            })
+        return items
+
     def _show_msp_spec(self, spec: Dict, kind: str) -> None:
-        """详情：直接打开编辑器（可看可改）。"""
-        self._on_msp_edit(kind, spec)
+        """打开详情子窗口（移植自原 KnotLink 详情窗口）。"""
+        import json as _json
+
+        from msp_bridge import MSPBridge
+        from msp_catalog import next_event_path
+
+        spec_kind = str(spec.get('kind') or '')
+        name = str(spec.get('name') or '')
+
+        if kind == 'signal':
+            path = name if spec_kind == 'builtin' or name.startswith('schedule.') \
+                else next_event_path(name)
+            trigger = spec.get('trigger') or {}
+            if spec_kind == 'event':
+                rule = spec.get('rule') or {}
+                trigger_text = _event_rule_summary(rule) + ' · ' + \
+                    str(rule.get('time') or '')
+                example = _json.dumps(
+                    {'event': str(rule.get('signal_var') or rule.get('name') or ''),
+                     'name': str(rule.get('name') or ''),
+                     'triggerTime': str(rule.get('time') or '')},
+                    ensure_ascii=False, indent=4)
+            else:
+                trigger_text = _trigger_text(trigger)
+                example = _json.dumps(
+                    {f.get('name'): '' for f in (spec.get('payload') or [])},
+                    ensure_ascii=False, indent=4)
+            item = {
+                'name': path,
+                'title': str(spec.get('desc') or ''),
+                'intro': str(spec.get('desc') or ''),
+                'trigger': trigger_text,
+                'fields': spec.get('payload') or [],
+                'example': example,
+            }
+            dialog = SpecDetailDialog(item, True, self._theme, self)
+        else:
+            params = spec.get('inputs') or []
+            returns = spec.get('output') or []
+            req = _json.dumps({f.get('name'): '' for f in params},
+                              ensure_ascii=False, indent=4)
+            resp = _json.dumps(
+                {'status': 'ok', **{f.get('name'): '' for f in returns}},
+                ensure_ascii=False, indent=4)
+            item = {
+                'name': name,
+                'title': str(spec.get('desc') or ''),
+                'intro': str(spec.get('desc') or ''),
+                'params': params,
+                'returns': returns,
+                'req_example': req,
+                'resp_example': resp,
+            }
+            dialog = SpecDetailDialog(item, False, self._theme, self)
+        dialog.exec()
 
     def _msp_export(self) -> None:
         """导出全部自定义项到 .msptools.json。"""
@@ -7460,6 +7458,34 @@ class ThemedDialog(QDialog):
         painter.fillRect(self.rect(), QColor(self._dialog_bg()))
 
 
+def _trigger_text(trigger: Dict) -> str:
+    """把触发器配置翻成一句人话。"""
+    ttype = str(trigger.get('type') or '')
+    labels = {
+        'class_start': '每次上课时',
+        'class_end': '每次下课时',
+        'lesson_start': '指定课时开始时',
+        'lesson_end': '指定课时结束时',
+        'day_start': '每天首次运行后',
+    }
+    if ttype == 'at_time':
+        return f'每天 {trigger.get("time") or "—"} 自动发布一次'
+    if ttype == 'lesson_before':
+        period = trigger.get('period') or 0
+        where = f'第 {period} 节' if period else '每节课'
+        return f'{where}开始前 {trigger.get("minutes") or 5} 分钟'
+    return labels.get(ttype, ttype or '—')
+
+
+def _html_escape(value: Any) -> str:
+    """把文本转义成 HTML（详情子窗口用）。"""
+    return (str(value)
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace('"', "&quot;"))
+
+
 def _dialog_button_style(theme: Optional[ThemeManager]) -> str:
     """返回对话框底部按钮样式（柔和灰色）。"""
     fc: str = theme.font_color if theme else '#212121'
@@ -10521,3 +10547,213 @@ class EventRuleDialog(ThemedDialog):
     def deleted(self) -> bool:
         """返回是否请求删除。"""
         return self._deleted
+
+# ==================== 详情子窗口（移植自原 KnotLink 详情窗口）====================
+
+
+class SpecDetailDialog(ThemedDialog):
+    """# SpecDetailDialog — 对外接口 / 信号详情窗口
+
+    点击 MSP 设置页「对外接口（工具）」「对外信号」右侧的「详情」按钮后弹出。
+    接口展示：参数、返回值、请求与响应示例；
+    信号展示：触发时机、载荷字段与广播示例。
+    """
+
+    def __init__(self, item: Dict, is_signal: bool,
+                 theme_manager: Optional[ThemeManager] = None,
+                 parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._theme: Optional[ThemeManager] = theme_manager
+        self._item: Dict = item
+        self._is_signal: bool = is_signal
+
+        self.setWindowTitle("信号详情" if is_signal else "工具详情")
+        self.setWindowFlags(
+            Qt.Window                         # type: ignore
+            | Qt.WindowCloseButtonHint        # type: ignore
+        )
+        self.setModal(True)
+        self.setMinimumSize(560, 420)
+
+        self._setup_ui()
+        logger.info(
+            f"SpecDetailDialog 初始化完成：{item.get('name')}"
+            f"（{'信号' if is_signal else '工具'}）"
+        )
+
+    def _setup_ui(self) -> None:
+        """构造对话框内容（滚动区域 + 底部关闭按钮）。"""
+        fc: str = self._theme.font_color if self._theme else '#212121'
+        tc: str = self._theme.theme_color if self._theme else '#2196f3'
+        item: Dict = self._item
+        is_signal: bool = self._is_signal
+
+        root: QVBoxLayout = QVBoxLayout(self)
+        root.setContentsMargins(24, 18, 24, 18)
+        root.setSpacing(12)
+
+        scroll: QScrollArea = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)  # type: ignore
+        scroll.setStyleSheet("background: transparent; border: none;")
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # type: ignore
+
+        content: QWidget = QWidget()
+        content.setStyleSheet("background: transparent;")
+        lay: QVBoxLayout = QVBoxLayout(content)
+        lay.setContentsMargins(0, 0, 8, 0)
+        lay.setSpacing(10)
+
+        name_label: QLabel = QLabel(str(item.get('name', '')))
+        name_label.setFont(QFont("Consolas", 17, QFont.Bold))  # type: ignore
+        name_label.setStyleSheet(f"color: {tc}; background: transparent;")
+        name_label.setTextInteractionFlags(Qt.TextSelectableByMouse)  # type: ignore
+        lay.addWidget(name_label)
+
+        title_label: QLabel = QLabel(str(item.get('title', '')))
+        title_label.setFont(QFont("Microsoft YaHei", 14, QFont.Bold))  # type: ignore
+        title_label.setStyleSheet(f"color: {fc}; background: transparent;")
+        lay.addWidget(title_label)
+
+        intro_label: QLabel = QLabel(str(item.get('intro', '')))
+        intro_label.setFont(QFont("Microsoft YaHei", 11))  # type: ignore
+        intro_label.setWordWrap(True)
+        intro_label.setStyleSheet(f"color: {fc}; background: transparent;")
+        lay.addWidget(intro_label)
+
+        channel: str = (
+            "信号路径：schedule.event.*（MSP 信号）"
+            if is_signal else
+            "工具通道：MSP tool（节点 schedule4）"
+        )
+        channel_label: QLabel = QLabel(channel)
+        channel_label.setFont(QFont("Microsoft YaHei", 10))  # type: ignore
+        channel_label.setStyleSheet(
+            f"color: {fc}; background: transparent; opacity: 0.6;")
+        lay.addWidget(channel_label)
+
+        if is_signal:
+            self._add_section_header(lay, "触发时机", tc, fc)
+            trigger_label: QLabel = QLabel(str(item.get('trigger', '')))
+            trigger_label.setFont(QFont("Microsoft YaHei", 11))  # type: ignore
+            trigger_label.setWordWrap(True)
+            trigger_label.setStyleSheet(f"color: {fc}; background: transparent;")
+            lay.addWidget(trigger_label)
+
+            self._add_section_header(lay, "载荷字段", tc, fc)
+            fields: List[Dict] = item.get('fields', []) or []
+            for f in fields:
+                fname: str = str(f.get('name', ''))
+                ftype: str = str(f.get('type', 'string'))
+                fdesc: str = str(f.get('desc', ''))
+                lay.addWidget(self._make_kv_label(fname, ftype, fdesc, tc, fc))
+            if not fields:
+                lay.addWidget(self._make_empty_label("无载荷字段", fc))
+
+            self._add_section_header(lay, "广播示例", tc, fc)
+            lay.addWidget(self._make_code_label(str(item.get('example', ''))))
+        else:
+            self._add_section_header(lay, "参数", tc, fc)
+            params: List[Dict] = item.get('params', []) or []
+            for p in params:
+                pname: str = str(p.get('name', ''))
+                ptype: str = str(p.get('type', 'string'))
+                required: bool = bool(p.get('required', False))
+                pdesc: str = str(p.get('desc', ''))
+                meta: str = f"{ptype} · {'必填' if required else '可选'}"
+                lay.addWidget(self._make_kv_label(pname, meta, pdesc, tc, fc))
+            if not params:
+                lay.addWidget(self._make_empty_label("该工具无需参数", fc))
+
+            self._add_section_header(lay, "返回值", tc, fc)
+            returns: List[Dict] = item.get('returns', []) or []
+            for r in returns:
+                rname: str = str(r.get('name', ''))
+                rtype: str = str(r.get('type', 'string'))
+                rdesc: str = str(r.get('desc', ''))
+                lay.addWidget(self._make_kv_label(rname, rtype, rdesc, tc, fc))
+            if not returns:
+                lay.addWidget(self._make_empty_label("无返回值", fc))
+
+            self._add_section_header(lay, "请求示例", tc, fc)
+            lay.addWidget(self._make_code_label(str(item.get('req_example', ''))))
+            self._add_section_header(lay, "响应示例", tc, fc)
+            lay.addWidget(self._make_code_label(str(item.get('resp_example', ''))))
+
+        scroll.setWidget(content)
+        root.addWidget(scroll, 1)
+
+        btn_row: QHBoxLayout = QHBoxLayout()
+        btn_row.addStretch()
+        close_btn: QPushButton = QPushButton("关闭")
+        close_btn.setFont(QFont("Microsoft YaHei", 11))  # type: ignore
+        close_btn.setCursor(Qt.PointingHandCursor)  # type: ignore
+        close_btn.setMinimumHeight(34)
+        close_btn.setMinimumWidth(90)
+        close_btn.setStyleSheet(self._dialog_button_style())
+        close_btn.clicked.connect(self.accept)
+        btn_row.addWidget(close_btn)
+        root.addLayout(btn_row)
+
+    def _add_section_header(self, lay: QVBoxLayout, text: str,
+                            tc: str, fc: str) -> None:
+        """添加小节标题与分隔细线。"""
+        header: QLabel = QLabel(text)
+        header.setFont(QFont("Microsoft YaHei", 12, QFont.Bold))  # type: ignore
+        header.setStyleSheet(f"color: {fc}; background: transparent;")
+        header.setContentsMargins(0, 6, 0, 0)
+        lay.addWidget(header)
+
+        line: QFrame = QFrame()
+        line.setFrameShape(QFrame.HLine)  # type: ignore
+        border: str = self._theme.border_color if self._theme else 'rgba(0,0,0,0.08)'
+        line.setStyleSheet(
+            f"border: none; border-top: 1px solid {border}; background: transparent;")
+        lay.addWidget(line)
+
+    def _make_kv_label(self, key: str, meta: str, desc: str,
+                       tc: str, fc: str) -> QLabel:
+        """构造字段行标签：键名（等宽、主题色）+ 类型 + 说明。"""
+        label: QLabel = QLabel()
+        label.setFont(QFont("Microsoft YaHei", 10))  # type: ignore
+        label.setWordWrap(True)
+        label.setTextFormat(Qt.RichText)  # type: ignore
+        label.setText(
+            f'<span style="font-family:Consolas; font-size:10pt; color:{tc};">'
+            f'{_html_escape(key)}</span>'
+            f'<span style="color:{fc};">&nbsp;&nbsp;{_html_escape(meta)}</span><br/>'
+            f'<span style="color:{fc};">{_html_escape(desc)}</span>'
+        )
+        label.setStyleSheet("background: transparent;")
+        return label
+
+    def _make_empty_label(self, text: str, fc: str) -> QLabel:
+        """构造"无内容"占位标签。"""
+        label: QLabel = QLabel(text)
+        label.setFont(QFont("Microsoft YaHei", 10))  # type: ignore
+        label.setStyleSheet(f"color: {fc}; background: transparent; opacity: 0.5;")
+        return label
+
+    def _make_code_label(self, text: str) -> QLabel:
+        """构造代码示例标签（等宽字体 + 底色方框）。"""
+        fc: str = self._theme.font_color if self._theme else '#212121'
+        if self._theme is not None and self._theme.theme == 'darkcolor':
+            bg: str = 'rgba(255,255,255,0.05)'
+            border: str = 'rgba(255,255,255,0.10)'
+        else:
+            bg = 'rgba(0,0,0,0.04)'
+            border = 'rgba(0,0,0,0.08)'
+
+        label: QLabel = QLabel(text)
+        label.setFont(QFont("Consolas", 10))  # type: ignore
+        label.setWordWrap(True)
+        label.setTextInteractionFlags(Qt.TextSelectableByMouse)  # type: ignore
+        label.setStyleSheet(
+            f"color: {fc}; background-color: {bg}; border: 1px solid {border};"
+            f"border-radius: 6px; padding: 10px 12px;")
+        return label
+
+    def _dialog_button_style(self) -> str:
+        """返回对话框底部按钮样式（柔和灰色）。"""
+        return _dialog_button_style(self._theme)
+
