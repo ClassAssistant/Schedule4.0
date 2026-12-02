@@ -2202,8 +2202,7 @@ class SettingsWindow(ThemedWidget):
                              specs: List[Dict], kind: str) -> QFrame:
         """接口 / 信号卡片：表格布局（名称 / 说明 / 操作）。
 
-        表格控件：表头 + 每行右侧三个大按钮，
-        触摸屏上一排按钮各自独立，不容易点错。
+        表格控件：表头 + 每行右侧「详情」按钮，触摸屏上好点。
         """
         fc: str = self._theme.font_color
         card: QFrame = QFrame()
@@ -2221,16 +2220,6 @@ class SettingsWindow(ThemedWidget):
         section_title.setFont(QFont("Microsoft YaHei", 15, QFont.Bold))  # type: ignore
         section_title.setStyleSheet(f"color: {fc}; background: transparent;")
         header.addWidget(section_title, 1)
-
-        add_btn: QPushButton = QPushButton("＋ 新增")
-        add_btn.setCursor(Qt.PointingHandCursor)  # type: ignore
-        add_btn.setFixedSize(96, 36)
-        add_btn.setStyleSheet(self._get_appid_button_style())
-        add_btn.clicked.connect(lambda _=False, k=kind: self._on_msp_add(k))
-        if not MSP_EDITING_ENABLED:
-            add_btn.setEnabled(False)
-            add_btn.setToolTip('编辑入口暂时关闭（正在做更简单的模板化编辑）')
-        header.addWidget(add_btn)
         box.addLayout(header)
 
         hint: QLabel = QLabel(hint_text)
@@ -2288,11 +2277,9 @@ class SettingsWindow(ThemedWidget):
         ops_layout: QHBoxLayout = QHBoxLayout(ops)
         ops_layout.setContentsMargins(2, 6, 2, 6)
         ops_layout.setSpacing(6)
-        is_event = str(spec.get('kind') or '') == 'event'
+        # 右侧只保留「详情」；编辑 / 删除入口已关闭
         for text, slot in (
             ("详情", lambda _=False, s=dict(spec), k=kind: self._show_msp_spec(s, k)),
-            ("编辑", lambda _=False, s=dict(spec), k=kind: self._on_msp_edit(k, s)),
-            ("删除", lambda _=False, s=dict(spec), k=kind: self._on_msp_delete(k, s)),
         ):
             btn: QPushButton = QPushButton(text)
             btn.setCursor(Qt.PointingHandCursor)  # type: ignore
@@ -2300,13 +2287,6 @@ class SettingsWindow(ThemedWidget):
             btn.setMinimumWidth(64)
             btn.setStyleSheet(self._get_appid_button_style())
             btn.clicked.connect(slot)
-            # 详情始终可用；编辑 / 删除仍按开关禁用；事件规则的编辑在事件系统里
-            if is_event and text != '详情':
-                btn.setEnabled(False)
-                btn.setToolTip('事件规则请在「事件系统」卡片里编辑')
-            elif text != '详情' and not MSP_EDITING_ENABLED:
-                btn.setEnabled(False)
-                btn.setToolTip('编辑入口暂时关闭（正在做更简单的模板化编辑）')
             ops_layout.addWidget(btn)
         table.setCellWidget(row, 2, ops)
 
@@ -10601,7 +10581,8 @@ class SpecDetailDialog(ThemedDialog):
             | Qt.WindowCloseButtonHint        # type: ignore
         )
         self.setModal(True)
-        self.setMinimumSize(560, 420)
+        # 宽度不变，高度比原来加大 50%（420 → 630）
+        self.setMinimumSize(560, 630)
 
         self._setup_ui()
         logger.info(
