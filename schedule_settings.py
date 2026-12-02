@@ -2285,7 +2285,7 @@ class SettingsWindow(ThemedWidget):
             btn.setCursor(Qt.PointingHandCursor)  # type: ignore
             btn.setFixedHeight(40)
             btn.setMinimumWidth(64)
-            btn.setStyleSheet(self._get_appid_button_style())
+            btn.setStyleSheet(self._get_detail_button_style())
             btn.clicked.connect(slot)
             ops_layout.addWidget(btn)
         table.setCellWidget(row, 2, ops)
@@ -2777,6 +2777,15 @@ class SettingsWindow(ThemedWidget):
                 font-size: 12px;
             }}
         """)
+
+    def _get_detail_button_style(self) -> str:
+        """表格里「详情」按钮：文字居中（基础样式是左对齐）。"""
+        return self._get_appid_button_style() + """
+            QPushButton {
+                text-align: center;
+                padding: 4px 10px;
+            }
+        """
 
     def _get_card_style(self) -> str:
         """返回卡片容器样式。
