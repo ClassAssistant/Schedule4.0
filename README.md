@@ -1,10 +1,25 @@
+> ## 作为启动器插件运行
+>
+> 这个目录是 **电子课表 Schedule4.0 的副本**，被启动器当成插件挂载：
+>
+> - 入口 `main.py`；`plugin.json` 里 `parentPid: false`，因为课表自己接管主循环、不认 `--parent-pid`；
+> - 设置类型是 `native`：点「设置」= 直接把课表程序拉起来，用它自己的窗口改设置，**不再嵌 HTML**；
+> - MSP 节点 `schedule4` 注册到**启动器的** `.msp/nodes/`（`msp_bridge.py` 里改成走 `msp_paths`）；
+> - 只带了运行必需的文件：`*.py` + `Config/` + `images/Icons/`；
+>   `images/FullScreenBackgrounds/`（127 MB 背景图）**没有带**，缺失时会自动回退纯色背景；
+> - 课表自带的「开机自启动」已关掉（`Config/schedule_config.ini` 里 `autostart = false`），
+>   统一交给启动器的「启动器设置 → 开机自启动」管理；
+> - 原项目的 `publish_update.py`、`msp_test_client.py`、`build/`、`update_repo/`、`log/` 没有复制。
+>
+> **同步上游改动**：把 `Schedule4.0/Code/` 下的 `*.py`、`Config/`、`images/Icons/` 重新拷过来，
+> 覆盖时保留本段说明和 `plugin.json`。
 # 📅 Schedule 4.0 — 电子课表系统
 
-> 从原版电子课表重构升级，基于 PySide6 的前后端分离桌面悬浮课表，支持 KnotLink 协议接入
+> 从原版电子课表重构升级，基于 PySide6 的前后端分离桌面悬浮课表，支持 MSP 协议接入
 
 [![Python](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://www.python.org/)
 [![PySide6](https://img.shields.io/badge/PySide6-6.x-green.svg)](https://pypi.org/project/PySide6/)
-[![KnotLink](https://img.shields.io/badge/KnotLink-2.0-orange.svg)](https://github.com/KnotLink-Protocol/KnotLinkSDK)
+[![MSP](https://img.shields.io/badge/MSP-msp--py-orange.svg)](https://pypi.org/project/msp-py/)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 ---
@@ -19,7 +34,7 @@ Schedule 4.0 是一款**桌面悬浮电子课表**应用。它在屏幕右上角
 - 🎨 **三种主题** — 浅色 / 深色 / 彩色模式，彩色模式支持自定义主题色
 - ⚙️ **配置文件驱动** — 主题、语言、字体、时间表/课程表路径等全部通过 INI/JSON 配置
 - 🔗 **前后端分离** — 基于 PySide6 Signal/Slot + 统一动作协议（ActionMessage）的解耦架构
-- 🌐 **KnotLink 接入** — 对外提供 3 个接口 + 2 个事件信号，SDK 缺失时静默降级
+- 🌐 **MSP 接入** — 对外提供 3 个查询工具 + 2 个上下课信号 + 事件系统信号，SDK 缺失时静默降级
 - 📝 **完整日志系统** — 按天生成日志文件，终端彩色输出，支持保留天数自动清理
 - ⚡ **启动优化** — 时间窗口优先渲染，用户可立即看到时间，无需等待主窗口构造
 - 🏷️ **完整类型注解** — 所有函数签名、实例变量均标注类型
@@ -35,7 +50,7 @@ Schedule 4.0 是一款**桌面悬浮电子课表**应用。它在屏幕右上角
 │     前端窗口模块       │ ──────────→ │   main.py    │ ──────────→ │      后端模块         │
 │  schedule_frontend   │             │              │             │  schedule_backend    │
 │  schedule_time       │ ←────────── │  （连接器）   │ ←────────── │  schedule_config     │
-│  schedule_quick_edit │   公开方法   │              │    Signal   │  knotlink_bridge     │
+│  schedule_quick_edit │   公开方法   │              │    Signal   │  msp_bridge          │
 │  schedule_settings   │             └──────────────┘             └──────────────────────┘
 └──────────────────────┘
 ```
@@ -51,7 +66,7 @@ Schedule 4.0 是一款**桌面悬浮电子课表**应用。它在屏幕右上角
 | 🧠 **后端逻辑** | `schedule_backend.py` | `TimeManager`（时间广播）、`ScheduleBackend`（动作分派）、`WindowHelper`、`LogManager`、`QuickEditHandler` |
 | 📦 **数据/配置层** | `schedule_config.py` | `ThemeManager`、`ScheduleDataManager`、`SubjectConfigManager`、`SwapManager`、`DebugConfig`、`DisplayRulesManager`、`ThemedWidget` |
 | 📨 **动作协议** | `schedule_actions.py` | `ActionType` 枚举 + 不可变 `ActionMessage`（统一消息格式，替代 magic string） |
-| 🌐 **KnotLink 桥接** | `knotlink_bridge.py` | `KnotLinkBridge`：3 个 openSocket 接口 + 2 个事件信号广播 |
+| 🌐 **MSP 桥接** | `msp_bridge.py` | `MSPBridge`：3 个查询工具 + 上下课信号 + 事件规则广播 |
 | 🔤 **翻译监测** | `schedule_translate.py` | 候选翻译网站可用性测试 + `TranslationMonitor`（每 2.5 小时自测） |
 
 > **设计原则：** 前端不写业务逻辑，后端不画 UI；前端通过 `backend_signal`（携带 `ActionMessage`）通知后端，后端通过公开方法 / Signal 更新界面。
@@ -71,7 +86,7 @@ Schedule4.0/
 ├── schedule_backend.py         # 后端逻辑（时间广播 + 动作分派 + 日志管理）
 ├── schedule_actions.py         # 统一动作协议（ActionType + ActionMessage）
 ├── schedule_translate.py       # 翻译网站监测（自动选优）
-├── knotlink_bridge.py          # KnotLink 协议桥接
+├── msp_bridge.py               # MSP 节点（工具 / 信号 / 事件广播）
 │
 ├── Config/                     # 配置文件目录
 │   ├── schedule_config.ini     # 主配置（主题、语言、时间表/课程表路径等）
@@ -103,7 +118,7 @@ Schedule4.0/
 
 - **Python** 3.11+（代码使用 `StrEnum` 与 `X | None` 联合类型语法）
 - **PySide6** ≥ 6.x（开发环境实测 6.11.x）
-- **KnotLink SDK**（可选，`knotlink_bridge.py` 会尝试导入，缺失时静默降级，课表功能不受影响）
+- **msp-py**（可选，`msp_bridge.py` 会尝试导入，缺失时静默降级，课表功能不受影响）
 - **Windows**（悬浮窗使用 Windows 特定行为，macOS/Linux 可能需要调整）
 
 ### 安装与运行
@@ -165,7 +180,7 @@ python main.py
 
 ### 调试模式
 
-`Config/debug_config.ini` 可模拟任意日期 / 时间 / 星期，用于测试不同时段的课表显示效果（`enabled = true` 启用）。各参数独立回退——只填 `time` 则仅时间使用模拟值，其余使用系统真实值。调试模式同样影响 KnotLink 接口的状态计算与事件推送。
+`Config/debug_config.ini` 可模拟任意日期 / 时间 / 星期，用于测试不同时段的课表显示效果（`enabled = true` 启用）。各参数独立回退——只填 `time` 则仅时间使用模拟值，其余使用系统真实值。调试模式同样影响 MSP 工具的状态计算与信号推送。
 
 ### 显示规则
 
@@ -185,22 +200,23 @@ python main.py
 
 ---
 
-## 🌐 KnotLink 接入
+## 🌐 MSP 接入
 
-Schedule 4.0 通过 KnotLink 协议对外开放 **3 个接口** 与 **2 个事件信号**：
+Schedule 4.0 通过 MSP 协议对外开放 **3 个查询工具**、**2 个上下课信号**，以及事件系统里的每条事件信号：
 
-| 接口（openSocket） | 说明 |
-|---------------------|------|
+| 工具 | 说明 |
+|------|------|
 | `get-lesson-state` | 查询实时上课状态（是否上课 / 当前课时 / 剩余时间 / 下一节课） |
 | `get-today-schedule` | 获取当天（或指定星期）完整课表 |
 | `swap-course` | 记录临时换课（按日期生效，过期自动清理） |
 
-| 信号（signal） | 触发时机 |
-|----------------|----------|
-| `onClassStart` | 新一节课开始时 |
-| `onClassEnd` | 一节课结束进入课间时（附带下一节预告） |
+| 信号 | 触发时机 |
+|------|----------|
+| `schedule.class.start` | 新一节课开始时 |
+| `schedule.class.end` | 一节课结束进入课间时（附带下一节预告） |
+| `schedule.event.<变量名>` | 事件系统里配置的规则到点时 |
 
-> AppID: `com.github.wenjin6470.schedule4`，详细协议见 **[API 文档](./API文档/KnotLink-API.md)**。
+> 节点 id：`schedule4`；事件规则在 MSP 设置页「事件系统」里维护，每条规则只负责向外发信号，不执行其它操作。
 
 ---
 
@@ -222,7 +238,7 @@ log/
 ## 📖 API 文档
 
 - 👉 **[schedule_api.md](./API文档/schedule_api.md)** — 前后端模块接口、信号/动作协议、连接方式与数据流
-- 👉 **[KnotLink-API.md](./API文档/KnotLink-API.md)** — KnotLink 接口与信号规范（对外协议）
+- 👉 **[MSP 自定义工具方案](./API文档/MSP-自定义工具-类型系统与引擎方案.md)** — 类型系统、执行引擎与模板化编辑
 
 ---
 
@@ -232,7 +248,7 @@ log/
 |------|------|
 | [PySide6](https://pypi.org/project/PySide6/) | Qt for Python，GUI 框架 |
 | `QTimer` / `Signal` / `Slot` | 定时驱动 + 信号槽解耦通信（发布订阅） |
-| [KnotLink SDK](https://github.com/KnotLink-Protocol/KnotLinkSDK) | 节点网络接入（openSocket 接口 + 信号广播） |
+| [msp-py](https://pypi.org/project/msp-py/) | 节点网络接入（工具调用 + 信号广播） |
 | `logging` | Python 标准日志库，按天滚动 + 终端彩色输出 + 自动清理 |
 | `configparser` / `json` | INI / JSON 配置解析 |
 | `QThread` | 翻译测试、翻译请求等耗时操作的线程化 |
@@ -243,7 +259,7 @@ log/
 ## 📋 开发日志
 
 - **v4.0** (2026-07) — 从原版重构：前后端分离架构、三主题模式、配置文件驱动、完整日志系统、类型注解全覆盖
-  - 接入 KnotLink（3 接口 + 2 信号）
+  - 接入 MSP（3 个工具 + 上下课信号 + 事件信号）
   - 设置页：外观 / 字体 / 语言 / 时间表编辑 / 课程表编辑 / 科目管理 / 显示规则 / 开机自启
   - 快捷编辑（光标闪烁 + 科目点选 + 临时换课）、考试/创意双全屏模式
   - 翻译网站自动择优、中英文切换与字号自适应

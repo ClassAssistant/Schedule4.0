@@ -17,7 +17,7 @@
        · schedule.class.start  上课
        · schedule.class.end    下课
 
-接口与信号的字段定义见 `API文档/KnotLink-API.md`。
+接口与信号的字段定义见 `API文档/schedule_api.md`。
 
 📌 上下课信号的触发时间从哪里来（★ 关键）
 ═══════════════════════════════════════════════════════════════════════════
@@ -40,7 +40,7 @@
 📌 MSP SDK 是可选依赖
 ═══════════════════════════════════════════════════════════════════════════
 未安装 `msp` 时本模块**静默降级**：课表所有功能不受影响，只是不接入 MSP 网络。
-与 `knotlink_bridge.py` 并存、互不干扰，两者可以同时运行。
+事件系统的规则也由这里统一广播（schedule.event.*）。
 
 📌 线程模型（★ 容易踩坑）
 ═══════════════════════════════════════════════════════════════════════════
@@ -108,6 +108,18 @@ class _UiRelay(QObject):
 # ================================================================
 #  运行设置（Config/msp.json）与节点注册目录
 # ================================================================
+def _now_datetime(debug_config: Any = None) -> datetime:
+    """当前时间（支持 DebugConfig 模拟时间）。"""
+    if debug_config is not None:
+        try:
+            value = debug_config.get_current_datetime()
+            if isinstance(value, datetime):
+                return value
+        except Exception:  # noqa: BLE001
+            pass
+    return datetime.now()
+
+
 def _read_declaration() -> Optional[Dict[str, Any]]:
     """读取本节点写在注册目录里的声明文件（MSP 退出时会删，所以我们自己读）。"""
     try:
@@ -203,7 +215,7 @@ class MSPBridge:
     # ---- 节点身份（MSP 规范要求 [a-z0-9_-]+，不能含点）----
     NODE_ID: str = 'schedule4'
 
-    # ---- 工具名（与 KnotLink-API.md 的三个 action 保持一致）----
+    # ---- 工具名（与 API文档/schedule_api.md 的三个 action 保持一致）----
     TOOL_LESSON_STATE: str = 'get-lesson-state'
     TOOL_TODAY_SCHEDULE: str = 'get-today-schedule'
     TOOL_SWAP_COURSE: str = 'swap-course'
@@ -275,6 +287,16 @@ class MSPBridge:
 
     #: 课前提醒已触发的记录（信号名|课时|日期）
     _fired_before: Any = None
+
+    #: 事件规则今天已触发的记录（规则名|分钟）
+    _fired_rules: Dict[str, str] = {}
+
+    #: 读取单双周用的 ThemeManager（懒加载）
+    _event_theme: Any = None
+
+    #: 事件规则缓存（规则文件不常变，别每秒都读盘）
+    _event_rules_cache: Any = None
+    _event_rules_mtime: float = 0.0
 
     # ================================================================
     #  生命周期
@@ -364,6 +386,9 @@ class MSPBridge:
                 continue
             path: str = name if spec.get('kind') == 'builtin' else next_event_path(name)
             node.declare_signal(path, description=str(spec.get('desc') or ''))
+
+        # ---- 事件系统的规则也声明成信号（schedule.event.<变量名>）----
+        cls._declare_event_signals(node)
 
         # ---- 连接状态回调（仅打日志；回调在握手线程里执行）----
         node.on_connected(
@@ -723,7 +748,7 @@ class MSPBridge:
                 # ★ 只要「离开上课状态」就发下课信号，覆盖两种情况：
                 #     in_class → break         课间
                 #     in_class → after_school  当天最后一节课结束
-                #   原 KnotLink 版只处理了 break（`elif state == "break"`），
+                #   早期版本只处理了 break（`elif state == "break"`），
                 #   导致**当天最后一节课的下课信号永远发不出去**。这里修掉。
                 cls._publish_class_end(now)
                 cls._fire_custom_signals('class_end', time_str,
@@ -738,6 +763,7 @@ class MSPBridge:
             cls._fire_custom_signals('at_time', time_str)
             cls._fire_custom_signals('day_start', time_str)
             cls._fire_lesson_before(time_str)
+            cls._fire_event_rules(time_str)
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[MSP] 发布自定义事件失败（忽略）：{e}")
 
@@ -791,6 +817,142 @@ class MSPBridge:
                 logger.info(f"[MSP] ▶ 发布自定义信号 {path}：{payload}")
             except Exception as exc:  # noqa: BLE001
                 logger.warning(f"[MSP] 发布信号 {path} 失败（忽略）：{exc}")
+
+    # ================================================================
+    #  事件系统 → MSP 信号
+    # ================================================================
+    @classmethod
+    def _event_rules(cls) -> List[Dict[str, Any]]:
+        """读取 Config/event_rules.json 里的事件规则（按文件修改时间缓存）。"""
+        path = Path(__file__).resolve().parent / 'Config' / 'event_rules.json'
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            return cls._event_rules_cache or []
+        if cls._event_rules_cache is not None and mtime == cls._event_rules_mtime:
+            return cls._event_rules_cache
+        try:
+            from schedule_config import EventRulesManager
+
+            rules = EventRulesManager().load_rules()
+            cls._event_rules_cache = rules
+            cls._event_rules_mtime = mtime
+            return rules
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"[MSP] 读取事件规则失败（忽略）：{exc}")
+            return cls._event_rules_cache or []
+
+    @classmethod
+    def event_signal_path(cls, rule: Dict[str, Any]) -> str:
+        """事件规则对应的信号路径：schedule.event.<变量名或名称>。"""
+        var = str(rule.get('signal_var') or rule.get('name') or '').strip()
+        var = var.replace(' ', '_') or 'event'
+        return f'schedule.event.{var}'
+
+    @classmethod
+    def _theme_manager(cls) -> Any:
+        """单双周推算用的 ThemeManager（只建一次）。"""
+        if cls._event_theme is None:
+            try:
+                from schedule_config import ThemeManager
+
+                cls._event_theme = ThemeManager()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"[MSP] 读取单双周配置失败（忽略）：{exc}")
+                cls._event_theme = False
+        return cls._event_theme or None
+
+    @classmethod
+    def _declare_event_signals(cls, node: Any = None) -> int:
+        """把所有事件规则声明成 MSP 信号。设置页改了规则后可再调一次。"""
+        node = node if node is not None else cls._node
+        if node is None:
+            return 0
+        count = 0
+        for rule in cls._event_rules():
+            path = cls.event_signal_path(rule)
+            try:
+                node.declare_signal(
+                    path, description=str(rule.get('desc') or rule.get('name') or '事件信号'))
+                count += 1
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"[MSP] 声明事件信号 {path} 失败（忽略）：{exc}")
+        if count:
+            logger.info(f"[MSP] 已声明 {count} 条事件信号（schedule.event.*）")
+        return count
+
+    @classmethod
+    def refresh_event_signals(cls) -> int:
+        """设置页保存/删除事件后调用：把规则同步到正在运行的节点。"""
+        return cls._declare_event_signals()
+
+    @classmethod
+    def _rule_matches(cls, rule: Dict[str, Any], now: Any) -> bool:
+        """判断一条事件规则此刻是否命���。"""
+        time_text = str(rule.get('time') or '').strip()
+        if time_text != now.strftime('%H:%M'):
+            return False
+        rule_type = str(rule.get('type') or 'date')
+        if rule_type == 'daily':
+            return True
+        if rule_type in ('weekly', 'odd_week', 'even_week'):
+            try:
+                weekday = int(rule.get('weekday'))
+            except (TypeError, ValueError):
+                return False
+            if weekday != now.weekday():
+                return False
+            if rule_type == 'weekly':
+                return True
+            theme = cls._theme_manager()
+            parity = ''
+            try:
+                parity = theme.week_parity_for(now.date()) if theme is not None else ''
+            except Exception:  # noqa: BLE001
+                parity = ''
+            return ((rule_type == 'odd_week' and parity == 'odd')
+                    or (rule_type == 'even_week' and parity == 'even'))
+        if rule_type == 'monthly':
+            return rule.get('day') == now.day
+        if rule_type == 'yearly':
+            return rule.get('month') == now.month and rule.get('day') == now.day
+        if rule_type == 'date':
+            return str(rule.get('date') or '') == now.strftime('%Y-%m-%d')
+        return False
+
+    @classmethod
+    def _fire_event_rules(cls, time_str: str) -> None:
+        """到点把命中的事件规则广播出去（每条规则每天只发一次）。"""
+        node: Any = cls._node
+        if node is None:
+            return
+        now = _now_datetime(cls._debug_config)
+        hhmm = now.strftime('%H:%M')
+        today = now.strftime('%Y-%m-%d')
+
+        for rule in cls._event_rules():
+            name = str(rule.get('name') or '')
+            match_key = f'{name}|{hhmm}'
+            if cls._fired_rules.get(match_key) == today:
+                continue
+            try:
+                if not cls._rule_matches(rule, now):
+                    continue
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"[MSP] 判断事件规则 {name} 失败（忽略）：{exc}")
+                continue
+            path = cls.event_signal_path(rule)
+            payload = {
+                'event': str(rule.get('signal_var') or name),
+                'name': name,
+                'triggerTime': hhmm,
+            }
+            try:
+                node.publish(path, payload)
+                cls._fired_rules[match_key] = today
+                logger.info(f"[MSP] ▶ 事件信号 {path}：{payload}")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"[MSP] 发布事件信号 {path} 失败（忽略）：{exc}")
 
     @classmethod
     def _fire_lesson_before(cls, time_str: str) -> None:

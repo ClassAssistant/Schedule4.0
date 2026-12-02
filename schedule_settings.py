@@ -13,10 +13,10 @@
 
 左侧导航栏从上到下：
   - 图标展示（DAILY_SCHEDULE.svg + Schedule4.0 并排）
-  - 基础设置 / 美化 / 课表编辑 / KnotLink / 关于（带 emoji 图标）
+  - 基础设置 / 美化 / 课表编辑 / MSP / 软件更新 / 关于（带 emoji 图标）
 
 右侧为 QStackedWidget，随左侧导航切换内容页面。
-课表编辑页面已实现时间表编辑器；KnotLink 页面展示 openSocket
+课表编辑页面已实现时间表编辑器；MSP 页面展示节点与对外工具/信号
 接口规则与 signal 信号规则参考。
 """
 
@@ -49,13 +49,12 @@ from schedule_config import (
     ThemeManager, ThemedWidget, ScheduleDataManager,
     DisplayRulesManager, parse_display_rule,
     SubjectConfigManager, parse_subject_entry, is_color_dark,
-    EventRulesManager, SwapManager, KnotLinkCatalogManager,
+    EventRulesManager, SwapManager,
     WEEK_PARITY_ODD, WEEK_PARITY_EVEN,
     normalize_week_parity, week_parity_label,
 )
 from schedule_backend import TimeWheelPicker, WheelColumn
 from schedule_translate import TranslateWorker, load_sites, get_default_site
-from knotlink_bridge import APPID, SOCKET_ID, SIGNAL_ID
 from app_paths import app_root, is_frozen
 from msp_editor import MspImportDialog, MspSpecEditor  # noqa: E402
 from schedule_updater import UpdateWorker, UpdateInfo, is_newer
@@ -78,24 +77,6 @@ MSP_EDITING_ENABLED: bool = False
 _ORPHAN_WORKERS: List = []
 
 # 自定义事件信号文档（相对脚本目录）与文件头模板：
-# 新建事件时除把信号规则写入 Config/knotlink/signals.json 外，
-# 还会把该信号的信息追加到本文档（见 _append_signal_doc），
-# 保证《KnotLink 信号目录》文档与 signals.json 保持一致。
-SIGNAL_DOC_REL_PATH: str = os.path.join('API文档', 'KnotLink-Signals.md')
-SIGNAL_DOC_HEADER: str = (
-    "# Schedule 4.0 — KnotLink 信号目录（自定义事件信号）\n"
-    "\n"
-    "> 本文件由程序自动维护：在设置页「KnotLink → 事件系统」中新建事件时，\n"
-    "> 除把信号规则追加写入 `Config/knotlink/signals.json` 外，\n"
-    "> 也会自动把该信号的信息追加到本文档（与 signals.json 保持一致）。\n"
-    ">\n"
-    "> 代码内置信号（`onClassStart` / `onClassEnd`）\n"
-    "> 记录在《KnotLink-API.md》三、信号 章节，不在本文档中。\n"
-    "\n"
-    "---\n"
-    "\n"
-)
-
 
 def _cleanup_orphan_worker(worker: Optional[TranslateWorker]) -> None:
     """翻译线程结束后从孤儿池移除并释放对象。"""
@@ -290,22 +271,6 @@ def set_autostart_enabled(enabled: bool) -> bool:
     except OSError as e:
         logger.error(f"修改注册表开机自启动失败：{e}")
         return False
-
-
-# ==================== KnotLink 接口 / 信号目录 ====================
-#
-# KnotLink 接口（openSocket）与信号（signal）的参考目录数据现已外置到
-# Config/knotlink/interfaces.json 与 signals.json（由 KnotLinkCatalogManager
-# 负责读取与标准化，缺失时自动生成默认文件），
-# 设置页 "KnotLink" 标签页的表格内容直接取自这两个文件，便于自定义。
-
-
-def _html_escape(text: str) -> str:
-    """转义富文本标签中的 HTML 特殊字符（& < >）。"""
-    return (str(text)
-            .replace('&', '&amp;')
-            .replace('<', '&lt;')
-            .replace('>', '&gt;'))
 
 
 # ==================== 科目名称自动缩写 ====================
@@ -1371,8 +1336,6 @@ class SettingsWindow(ThemedWidget):
         self._parity_status: Optional[QLabel] = None
         self._parity_hint: Optional[QLabel] = None
 
-        # KnotLink 信号表格引用（事件新建确认后刷新信号列表时使用）
-        self._knotlink_signal_table: Optional[QTableWidget] = None
 
         # ---- 软件更新（Gitee 自动更新）引用 ----
         self._update_version_label: Optional[QLabel] = None
@@ -1545,7 +1508,7 @@ class SettingsWindow(ThemedWidget):
         构建右侧内容区域。
         ----------------
         使用 QStackedWidget 管理 5 个页面：
-        基础设置 / 美化 / 课表编辑 / KnotLink / 关于。
+        基础设置 / 美化 / 课表编辑 / MSP / 软件更新 / 关于。
         """
         right_panel: QWidget = QWidget()
         right_panel.setStyleSheet("background: transparent;")
@@ -1562,7 +1525,6 @@ class SettingsWindow(ThemedWidget):
         self._stack.addWidget(self._create_beautify_page())
         # 页面 2：课表编辑（实际编辑器）
         self._stack.addWidget(self._create_timetable_editor_page())
-        # 页面 3：KnotLink（openSocket 接口规则 + signal 信号规则）
         self._stack.addWidget(self._create_msp_page())
         # 页面 4：软件更新（检查 / 下载 / 应用 Gitee 自动更新）
         self._stack.addWidget(self._create_update_page())
@@ -2049,122 +2011,9 @@ class SettingsWindow(ThemedWidget):
         return page
 
     # ================================================================
-    #  创建 KnotLink 页面
     # ================================================================
-    def _create_knotlink_page(self) -> QWidget:
-        """
-        构建"KnotLink"页面。
-        ------------------
-        页面标题（左侧 KnotLink 图标 + "KnotLink设置"），下方三个卡片分区：
-          - 接口（openSocket）：openSocket 接口规则列表
-          - 信号（signal）：signal 信号规则列表
-          - 事件系统：自定义事件规则列表（新建事件时自动生成对应信号写入信号目录）
-        每条规则是一个按钮，按钮上显示规则名称与简介；
-        点击按钮弹出详情对话框，展示接口 / 参数 / 返回值等详细信息。
-        页面整体放入滚动区域，内容较多时自动出现滚动条。
-        """
-        page: QWidget = QWidget()
-        page.setStyleSheet("background: transparent;")
-
-        layout: QVBoxLayout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-
-        # 滚动区域（内容超出可视高度时自动滚动）
-        scroll: QScrollArea = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)  # type: ignore
-        scroll.setStyleSheet("background: transparent; border: none;")
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # type: ignore
-
-        inner: QWidget = QWidget()
-        inner.setStyleSheet("background: transparent;")
-        inner_layout: QVBoxLayout = QVBoxLayout(inner)
-        inner_layout.setContentsMargins(0, 0, 8, 0)
-        inner_layout.setSpacing(14)
-
-        fc: str = self._theme.font_color
-
-        # ---- 页面主标题（KnotLink 图标 + 标题文字）----
-        title_row: QHBoxLayout = QHBoxLayout()
-        title_row.setSpacing(12)
-
-        script_dir: str = app_root()
-        icon_path: str = os.path.join(script_dir, 'images', 'Icons', 'knotlink.svg')
-
-        icon_label: QLabel = QLabel()
-        icon_label.setFixedSize(36, 36)
-        if os.path.exists(icon_path):
-            icon_label.setPixmap(QIcon(icon_path).pixmap(36, 36))
-        icon_label.setStyleSheet("background: transparent; border: none;")
-        title_row.addWidget(icon_label)
-
-        page_title: QLabel = QLabel("KnotLink设置")
-        page_title.setFont(QFont("Microsoft YaHei", 22, QFont.Bold))  # type: ignore
-        page_title.setStyleSheet(f"color: {fc}; background: transparent;")
-        page_title.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)  # type: ignore
-        title_row.addWidget(page_title)
-        title_row.addStretch()
-        inner_layout.addLayout(title_row)
-
-        # ---- 本机接口 AppID 卡片 ----
-        node_card: QFrame = QFrame()
-        node_card.setObjectName('knotlinkCard')
-        node_card.setStyleSheet(self._get_knotlink_card_style())
-        node_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)  # type: ignore
-        node_card_layout: QVBoxLayout = QVBoxLayout(node_card)
-        node_card_layout.setContentsMargins(20, 12, 20, 12)
-        node_card_layout.setSpacing(4)
-
-        node_title: QLabel = QLabel("本机接口AppID")
-        node_title.setFont(QFont("Microsoft YaHei", 15, QFont.Bold))  # type: ignore
-        node_title.setStyleSheet(f"color: {fc}; background: transparent;")
-        node_card_layout.addWidget(node_title)
-
-        # 点击按钮将本机 AppID 复制到剪切板
-        node_id_btn: QPushButton = QPushButton(APPID)
-        node_id_btn.setFont(QFont("Consolas", 12))
-        node_id_btn.setCursor(Qt.PointingHandCursor)  # type: ignore
-        node_id_btn.setToolTip("点击复制本机 AppID 到剪切板")
-        node_id_btn.setStyleSheet(self._get_appid_button_style())
-        node_id_btn.clicked.connect(self._on_copy_appid)
-        self._knotlink_appid_btn = node_id_btn
-        node_card_layout.addWidget(node_id_btn)
-
-        inner_layout.addWidget(node_card)
-
-        # 从 Config/knotlink/*.json 加载接口与信号目录（缺失时自动生成默认文件）
-        catalog: KnotLinkCatalogManager = KnotLinkCatalogManager()
-        interfaces: List[Dict] = catalog.load_interfaces()
-        signals: List[Dict] = catalog.load_signals()
-
-        # ---- 事件系统分区 ----
-        inner_layout.addWidget(self._build_event_section_card())
-
-        # ---- 接口（openSocket）分区 ----
-        inner_layout.addWidget(self._build_knotlink_section_card(
-            "接口（openSocket）", interfaces, is_signal=False,
-        ))
-
-        # ---- 信号（signal）分区 ----
-        inner_layout.addWidget(self._build_knotlink_section_card(
-            "信号（signal）", signals, is_signal=True,
-        ))
-
-        inner_layout.addStretch()
-
-        scroll.setWidget(inner)
-        layout.addWidget(scroll)
-
-        # 支持按住鼠标左键拖动页面上下翻动（拖拽滚动）：
-        # Qt 内置 QScroller 的 LeftMouseButtonGesture 手势会接管左键拖拽，
-        # 拖拽时滚动页面，快速点击时仍正常触发下方按钮（与触摸滚动一致）。
-        QScroller.grabGesture(scroll, QScroller.LeftMouseButtonGesture) # type: ignore
-
-        return page
-
     # ================================================================
-    #  MSP 设置页（取代原来的 KnotLink 页）
+    #  MSP 设置页
     # ================================================================
     def _create_msp_page(self) -> QWidget:
         """MSP 设置页：节点信息 / 对外工具 / 对外信号 / 事件系统。"""
@@ -2256,8 +2105,8 @@ class SettingsWindow(ThemedWidget):
 
         fc: str = self._theme.font_color
         card: QFrame = QFrame()
-        card.setObjectName('knotlinkCard')
-        card.setStyleSheet(self._get_knotlink_card_style())
+        card.setObjectName('mspCard')
+        card.setStyleSheet(self._get_card_style())
         card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)  # type: ignore
 
         box: QVBoxLayout = QVBoxLayout(card)
@@ -2331,8 +2180,8 @@ class SettingsWindow(ThemedWidget):
         """节点信息卡片：id / 状态 / endpoint / 注册目录 / 启用开关。"""
         fc: str = self._theme.font_color
         card: QFrame = QFrame()
-        card.setObjectName('knotlinkCard')
-        card.setStyleSheet(self._get_knotlink_card_style())
+        card.setObjectName('mspCard')
+        card.setStyleSheet(self._get_card_style())
         card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)  # type: ignore
 
         box: QVBoxLayout = QVBoxLayout(card)
@@ -2415,13 +2264,13 @@ class SettingsWindow(ThemedWidget):
                              specs: List[Dict], kind: str) -> QFrame:
         """接口 / 信号卡片：表格布局（名称 / 说明 / 操作）。
 
-        沿用原 KnotLink 设置页的表格控件：表头 + 每行右侧三个大按钮，
+        表格控件：表头 + 每行右侧三个大按钮，
         触摸屏上一排按钮各自独立，不容易点错。
         """
         fc: str = self._theme.font_color
         card: QFrame = QFrame()
-        card.setObjectName('knotlinkCard')
-        card.setStyleSheet(self._get_knotlink_card_style())
+        card.setObjectName('mspCard')
+        card.setStyleSheet(self._get_card_style())
         card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)  # type: ignore
 
         box: QVBoxLayout = QVBoxLayout(card)
@@ -2464,7 +2313,7 @@ class SettingsWindow(ThemedWidget):
         table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Fixed)  # type: ignore
         table.setColumnWidth(0, 210)
         table.setColumnWidth(2, 216)
-        self._style_knotlink_table(table)
+        self._style_card_table(table)
 
         for spec in specs:
             self._append_msp_row(table, spec, kind)
@@ -2655,213 +2504,18 @@ class SettingsWindow(ThemedWidget):
         QApplication.clipboard().setText(text or '')
         QMessageBox.information(self, "已复制", f"已复制到剪切板：\n{text}")
 
-    def _build_knotlink_section_card(self, title: str, items: List[Dict],
-                                     is_signal: bool) -> QFrame:
-        """
-        构建一个 KnotLink 规则分区卡片。
-        -----------------------------
-        卡片内部：分区标题 + 简短提示 + 规则表格（每条规则为一个按钮）。
-        """
-        fc: str = self._theme.font_color
-
-        card: QFrame = QFrame()
-        card.setObjectName('knotlinkCard')
-        card.setStyleSheet(self._get_knotlink_card_style())
-        card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)  # type: ignore
-
-        card_layout: QVBoxLayout = QVBoxLayout(card)
-        card_layout.setContentsMargins(20, 14, 20, 16)
-        card_layout.setSpacing(10)
-
-        # ---- 分区标题 ----
-        section_title: QLabel = QLabel(title)
-        section_title.setFont(QFont("Microsoft YaHei", 15, QFont.Bold))  # type: ignore
-        section_title.setStyleSheet(f"color: {fc}; background: transparent;")
-        card_layout.addWidget(section_title)
-
-        # ---- 分区提示 ----
-        hint: QLabel = QLabel(
-            "点击任意一条信号规则，查看触发时机与载荷字段说明"
-            if is_signal else
-            "点击任意一条接口规则，查看接口、参数与返回值说明"
-        )
-        hint.setFont(QFont("Microsoft YaHei", 10))
-        hint.setStyleSheet(f"color: {fc}; background: transparent; opacity: 0.55;")
-        card_layout.addWidget(hint)
-
-        # ---- 规则表格：每行（名称 + 简介）后带操作列（详情 / 编辑）----
-        table: QTableWidget = QTableWidget()
-        table.setFrameShape(QFrame.NoFrame)  # type: ignore
-        table.setColumnCount(3)
-        table.setHorizontalHeaderLabels(["名称", "简介", "操作"])
-        table.setShowGrid(False)
-        table.setEditTriggers(QAbstractItemView.NoEditTriggers)  # type: ignore
-        table.setSelectionMode(QAbstractItemView.NoSelection)  # type: ignore
-        table.setFocusPolicy(Qt.NoFocus)  # type: ignore
-        table.verticalHeader().setVisible(False)
-        table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)  # type: ignore
-        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)  # type: ignore
-        table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Fixed)  # type: ignore
-        table.setColumnWidth(2, 132)
-        self._style_knotlink_table(table)
-
-        for item in items:
-            self._append_knotlink_rule_row(table, item, is_signal=is_signal)
-        if is_signal:
-            self._knotlink_signal_table = table
-
-        # 表格高度固定为内容高度（表头 + 各行按钮，无外框）
-        header_h: int = table.horizontalHeader().sizeHint().height()
-        table.setFixedHeight(max(34, header_h) + 62 * len(items) + 1)
-        table.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)  # type: ignore
-        card_layout.addWidget(table)
-
-        return card
-
-    def _append_knotlink_rule_row(self, table: QTableWidget, item: Dict,
-                                  is_signal: bool) -> None:
-        """向规则表格追加一行（名称+简介行控件 + 操作列按钮）。"""
-        name: str = str(item.get('name', ''))
-        item_title: str = str(item.get('title', ''))
-        intro: str = str(item.get('intro', ''))
-        intro_short: str = intro if len(intro) <= 50 else intro[:50] + "…"
-
-        row_widget: KnotLinkRuleRow = KnotLinkRuleRow(
-            name=name, title=item_title, intro=intro_short,
-            theme_manager=self._theme,
-        )
-        row_widget.clicked.connect(
-            lambda it=item, sig=is_signal:
-            self._on_knotlink_item_clicked(it, sig)
-        )
-
-        ops_widget: QWidget = self._build_knotlink_ops_widget(
-            item, is_signal=is_signal,
-        )
-
-        row: int = table.rowCount()
-        table.insertRow(row)
-        table.setSpan(row, 0, 1, 2)
-        table.setCellWidget(row, 0, row_widget)
-        table.setCellWidget(row, 2, ops_widget)
-        table.setRowHeight(row, 62)
-
-    def _refresh_knotlink_signal_table(self) -> None:
-        """事件新建确认后刷新信号列表（重新读取目录并重建信号表格）。"""
-        table: Optional[QTableWidget] = self._knotlink_signal_table
-        if table is None:
-            return
-        catalog: KnotLinkCatalogManager = KnotLinkCatalogManager()
-        signals: List[Dict] = catalog.load_signals()
-        table.setRowCount(0)
-        for item in signals:
-            self._append_knotlink_rule_row(table, item, is_signal=True)
-        header_h: int = table.horizontalHeader().sizeHint().height()
-        table.setFixedHeight(max(34, header_h) + 62 * len(signals) + 1)
-        logger.info(f"[SettingsWindow] 信号列表已刷新，共 {len(signals)} 条规则")
-
-    def _build_knotlink_ops_widget(self, item: Dict, is_signal: bool) -> QWidget:
-        """
-        构建规则操作列（详情 / 编辑 两个柔和按钮）。
-        ------------------------------------------
-        详情按钮：与点击规则行行为一致，弹出规则详情对话框；
-        编辑按钮：弹出占位编辑子窗口（功能正在开发中）。
-        """
-        ops_widget: QWidget = QWidget()
-        # 操作列区域背景：与左侧规则按钮相同的灰色
-        if self._theme.theme == 'darkcolor':
-            area_bg: str = 'rgba(255,255,255,0.03)'
-        else:
-            area_bg = 'rgba(0,0,0,0.02)'
-        ops_widget.setStyleSheet(
-            f"background-color: {area_bg}; border-radius: 4px;"
-        )
-        ops_layout: QHBoxLayout = QHBoxLayout(ops_widget)
-        ops_layout.setContentsMargins(4, 0, 4, 0)
-        ops_layout.setSpacing(6)
-        ops_layout.addStretch()
-
-        btn_style: str = self._get_knotlink_ops_btn_style()
-
-        detail_btn: QPushButton = QPushButton("详情")
-        detail_btn.setCursor(Qt.PointingHandCursor)  # type: ignore
-        detail_btn.setFixedHeight(26)
-        detail_btn.setMinimumWidth(52)
-        detail_btn.setStyleSheet(btn_style)
-        detail_btn.clicked.connect(
-            lambda checked=False, it=item, sig=is_signal:
-            self._on_knotlink_item_clicked(it, sig)
-        )
-
-        edit_btn: QPushButton = QPushButton("编辑")
-        edit_btn.setCursor(Qt.PointingHandCursor)  # type: ignore
-        edit_btn.setFixedHeight(26)
-        edit_btn.setMinimumWidth(52)
-        edit_btn.setStyleSheet(btn_style)
-        edit_btn.clicked.connect(
-            lambda checked=False, it=item: self._on_knotlink_edit_clicked(it)
-        )
-
-        ops_layout.addWidget(detail_btn)
-        ops_layout.addWidget(edit_btn)
-        ops_layout.addStretch()
-
-        return ops_widget
-
-    def _get_knotlink_ops_btn_style(self) -> str:
-        """返回操作列按钮样式（浅蓝色背景，柔和不鲜艳）。"""
-        if self._theme.theme == 'darkcolor':
-            btn_bg: str = '#223A52'
-            hover_bg: str = '#2C4A66'
-            border: str = '#3A5C7E'
-            fc: str = '#CFE4F5'
-        else:
-            btn_bg = '#E3F2FD'
-            hover_bg = '#D3E9FA'
-            border = '#9EC5E8'
-            fc = '#1E3A5F'
-
-        return f"""
-            QPushButton {{
-                color: {fc};
-                background-color: {btn_bg};
-                border: 1px solid {border};
-                border-radius: 4px;
-                padding: 4px 10px;
-                font-size: 10px;
-            }}
-            QPushButton:hover {{
-                background-color: {hover_bg};
-            }}
-            QPushButton:pressed {{
-                background-color: {hover_bg};
-            }}
-        """
-
-    def _on_knotlink_edit_clicked(self, item: Dict) -> None:
-        """点击操作列「编辑」按钮：弹出占位编辑子窗口（功能正在开发中）。"""
-        logger.info(f"[SettingsWindow] 点击 KnotLink 规则编辑：{item.get('name')}")
-        dialog: KnotLinkPlaceholderDialog = KnotLinkPlaceholderDialog(
-            title=f"编辑：{item.get('name', '')}",
-            message="功能正在开发中",
-            theme_manager=self._theme,
-            parent=self,
-        )
-        dialog.exec()
-
     def _build_event_section_card(self) -> QFrame:
         """
-        构建"事件系统"分区卡片（格式与 KnotLink 其余卡片一致）。
+        构建"事件系统"分区卡片。
         -----------------------------------------------------
         卡片内部：分区标题 + 简短提示 + 事件规则按钮列表 + 新建事件按钮。
-        新建事件时自动生成对应信号：写入 Config/knotlink/signals.json，
-        并同步追加到《KnotLink 信号目录》文档（KnotLink-Signals.md）。
+        新建事件时自动生成对应信号：同步到 MSP 节点（schedule.event.*）。
         """
         fc: str = self._theme.font_color
 
         card: QFrame = QFrame()
-        card.setObjectName('knotlinkCard')
-        card.setStyleSheet(self._get_knotlink_card_style())
+        card.setObjectName('mspCard')
+        card.setStyleSheet(self._get_card_style())
         card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)  # type: ignore
         self._event_card = card
 
@@ -2877,9 +2531,8 @@ class SettingsWindow(ThemedWidget):
 
         # ---- 分区提示 ----
         hint: QLabel = QLabel(
-            "新建事件时自动生成对应信号，写入 KnotLink 信号目录（signals.json）"
-            "并同步到《KnotLink 信号目录》文档；"
-            "点击任意一条事件规则查看或编辑，也可新建自定义事件。"
+            "新建事件时会自动生成对应信号，写入 MSP 信号目录（Config/msp/catalog.json）；"
+            "每一条事件规则只是向外发送特定的信号，并不执行相关操作。"
         )
         hint.setFont(QFont("Microsoft YaHei", 10))
         hint.setStyleSheet(f"color: {fc}; background: transparent; opacity: 0.55;")
@@ -3087,10 +2740,10 @@ class SettingsWindow(ThemedWidget):
             )
 
     # ================================================================
-    #  KnotLink 规则表格 / 按钮样式
+    #  卡片 / 表格样式
     # ================================================================
-    def _style_knotlink_table(self, table: QTableWidget) -> None:
-        """根据主题刷新 KnotLink 规则表格样式。"""
+    def _style_card_table(self, table: QTableWidget) -> None:
+        """根据主题刷新表格样式。"""
         fc: str = self._theme.font_color
 
         if self._theme.theme == 'darkcolor':
@@ -3119,8 +2772,8 @@ class SettingsWindow(ThemedWidget):
             }}
         """)
 
-    def _get_knotlink_card_style(self) -> str:
-        """返回 KnotLink 卡片容器样式。
+    def _get_card_style(self) -> str:
+        """返回卡片容器样式。
 
         通过对象名限定选择器只作用于卡片本身，
         避免 QFrame 规则泄漏到卡片内部的 QLabel 等控件上
@@ -3134,7 +2787,7 @@ class SettingsWindow(ThemedWidget):
             card_border = 'rgba(0,0,0,0.06)'
 
         return f"""
-            QFrame#knotlinkCard {{
+            QFrame#mspCard {{
                 background-color: {card_bg};
                 border: 1px solid {card_border};
                 border-radius: 8px;
@@ -3170,41 +2823,13 @@ class SettingsWindow(ThemedWidget):
         """
 
     # ================================================================
-    #  点击本机 AppID 按钮
-    # ================================================================
-    def _on_copy_appid(self) -> None:
-        """点击本机 AppID 按钮：复制到系统剪切板并短暂显示"已复制"反馈。"""
-        QApplication.clipboard().setText(APPID)
-        logger.info("[SettingsWindow] 已复制本机 AppID 到剪切板")
-        btn: Optional[QPushButton] = self._knotlink_appid_btn
-        if btn is not None:
-            btn.setText("已复制 ✓")
-            QTimer.singleShot(1500, lambda: btn.setText(APPID))
-
-    # ================================================================
-    #  点击 KnotLink 规则按钮
-    # ================================================================
-    def _on_knotlink_item_clicked(self, item: Dict, is_signal: bool) -> None:
-        """点击 KnotLink 规则按钮：弹出该规则的详情对话框。"""
-        logger.info(
-            f"[SettingsWindow] 查看 KnotLink {'信号' if is_signal else '接口'}详情："
-            f"{item.get('name')}"
-        )
-        dialog: KnotLinkDetailDialog = KnotLinkDetailDialog(
-            item=item, is_signal=is_signal,
-            theme_manager=self._theme, parent=self,
-        )
-        dialog.exec()
-
-    # ================================================================
-    #  创建基础设置页面
-    # ================================================================
+        # ================================================================
     def _create_basic_settings_page(self) -> QWidget:
         """
         构建"基础设置"页面。
         ------------------
         目前包含：开机自启动卡片（注册表方式）+ 字体修改卡片 + 语言切换卡片
-        + 高考倒计时卡片 + 单双周校准卡片（由 KnotLink 页面迁入）。
+        + 单双周校准卡片。
         卡片较多，整体放入滚动区域，小屏下可滚动查看。
         """
         page: QWidget = QWidget()
@@ -3412,7 +3037,7 @@ class SettingsWindow(ThemedWidget):
 
         layout.addWidget(self._language_card)
 
-        # ---- 单双周校准卡片（由 KnotLink 页面迁入基础设置）----
+        # ---- 单双周校准卡片 ----
         # 事件系统的「单周 / 双周」与显示规则的「单周 / 双周」共用本校准基准。
         layout.addWidget(self._build_week_parity_section_card())
 
@@ -5081,7 +4706,7 @@ class SettingsWindow(ThemedWidget):
         self._event_buttons.clear()
 
     def _get_event_rule_btn_style(self) -> str:
-        """返回事件规则按钮的 QSS 样式（与 KnotLink 规则按钮一致：无边框、悬浮高亮）。"""
+        """返回事件规则按钮的 QSS 样式（无边框、悬浮高亮）。"""
         fc: str = self._theme.font_color
         if self._theme.theme == 'darkcolor':
             btn_bg: str = 'rgba(255,255,255,0.03)'
@@ -5159,9 +4784,8 @@ class SettingsWindow(ThemedWidget):
     def _on_new_event(self) -> None:
         """点击「新建事件」→ 打开事件规则子窗口（新建模式）。
 
-        确认后除写入事件规则外，还按 KnotLink 信号规则把新信号
-        写入 Config/knotlink/signals.json，并把信号信息同步追加到
-        《KnotLink 信号目录》文档（KnotLink-Signals.md），随后刷新信号列表。
+        确认后除写入事件规则外，还会把规则同步到 MSP 节点，
+        作为 schedule.event.* 信号对外广播。
         """
         dialog: EventRuleDialog = EventRuleDialog(
             theme_manager=self._theme,
@@ -5172,128 +4796,15 @@ class SettingsWindow(ThemedWidget):
             self._event_manager.add_rule(result)
             self._load_event_rules()
             self._refresh_event_rules()
-            # 同步写入 KnotLink 信号目录并刷新信号列表
-            self._write_event_signal(result)
-            self._refresh_knotlink_signal_table()
+            # 同步到 MSP：把新规则声明成 schedule.event.* 信号
+            self._sync_event_signals()
             logger.info(
                 f"已新建事件：{_event_rule_summary(result)} "
                 f"{result['time']} '{result['name']}'"
             )
 
-    def _write_event_signal(self, result: dict) -> None:
-        """把新建事件同步写入 KnotLink 信号目录（signals.json）。
-
-        写入内容符合 KnotLink 信号规则：
-          - 触发时机（trigger）= 子窗口中输入的时间
-          - 载荷字段（fields）= 信号变量名 + 触发时间
-          - 标题 / 简介 = 事件名称 / 事件描述
-        """
-        var: str = str(result.get('signal_var', '') or '').strip()
-        if not var:
-            logger.warning("事件缺少信号变量名，跳过 KnotLink 信号写入")
-            return
-        event_name: str = str(result.get('name', '') or '')
-        trigger_time: str = str(result.get('time', '') or '')
-        entry: Dict = {
-            "name": var,
-            "title": event_name,
-            "intro": str(result.get('desc', '') or ''),
-            "trigger": trigger_time,
-            "fields": [
-                {"name": var, "type": "string", "desc": event_name},
-                {"name": "triggerTime", "type": "string",
-                 "desc": "触发时间（HH:MM）"},
-            ],
-            "example": (
-                f'{{"event": "{var}", "triggerTime": "{trigger_time}"}}'
-            ),
-        }
-        manager: KnotLinkCatalogManager = KnotLinkCatalogManager()
-        if manager.add_signal(entry):
-            logger.info(f"已写入 KnotLink 信号目录：{var}")
-            # 同步把该信号追加到《KnotLink 信号目录》文档（与 signals.json 保持一致）
-            self._append_signal_doc(entry)
-        else:
-            logger.warning("写入 KnotLink 信号目录失败")
-
     # ================================================================
-    #  事件系统 — 信号文档同步（KnotLink-Signals.md）
-    # ================================================================
-    def _append_signal_doc(self, entry: Dict) -> bool:
-        """把新建事件信号追加写入《KnotLink 信号目录》文档（与 signals.json 同步）。
-
-        文档不存在时自动创建（带文件头模板）；同名信号已存在时跳过，
-        避免重复追加。写入失败只记录日志，不影响事件创建流程。
-        """
-        script_dir: str = app_root()
-        doc_path: str = os.path.join(script_dir, SIGNAL_DOC_REL_PATH)
-        name: str = str(entry.get('name', '') or '').strip()
-        if not name:
-            return False
-        try:
-            block: str = self._signal_doc_block(entry)
-            if os.path.exists(doc_path):
-                with open(doc_path, 'r', encoding='utf-8-sig') as f:
-                    existing: str = f.read()
-                if f"## {name}" in existing:
-                    logger.info(f"信号文档已存在条目 {name}，跳过追加")
-                    return True
-                content: str = existing.rstrip() + "\n\n" + block
-            else:
-                os.makedirs(os.path.dirname(doc_path), exist_ok=True)
-                content = SIGNAL_DOC_HEADER + block
-            with open(doc_path, 'w', encoding='utf-8') as f:
-                f.write(content)
-            logger.info(f"已把信号 {name} 追加到信号文档：{SIGNAL_DOC_REL_PATH}")
-            return True
-        except OSError as e:
-            logger.error(f"写入信号文档失败：{e}")
-            return False
-
-    def _signal_doc_block(self, entry: Dict) -> str:
-        """生成一条信号的 Markdown 文档片段（与 KnotLink-Signals.md 格式一致）。"""
-        name: str = str(entry.get('name', '') or '').strip()
-        title: str = str(entry.get('title', '') or '').strip()
-        intro: str = str(entry.get('intro', '') or '').replace('\n', ' ').strip()
-        trigger: str = str(entry.get('trigger', '') or '').strip()
-        example: str = str(entry.get('example', '') or '').strip()
-
-        lines: List[str] = [
-            f"## {name} — {title or name}",
-            "",
-            f"- **信号变量名**: `{name}`",
-            f"- **触发时间**: `{trigger}`",
-            f"- **描述**: {intro}",
-            "",
-            "**载荷字段**:",
-            "",
-            "| 字段 | 类型 | 说明 |",
-            "|------|------|------|",
-        ]
-        fields: Any = entry.get('fields') or []
-        if isinstance(fields, list):
-            for f in fields:
-                if not isinstance(f, dict):
-                    continue
-                fname: str = str(f.get('name', '') or '').replace('|', '\\|')
-                ftype: str = str(f.get('type', '') or '').replace('|', '\\|')
-                fdesc: str = (
-                    str(f.get('desc', '') or '').replace('|', '\\|').replace('\n', ' ')
-                )
-                lines.append(f"| `{fname}` | {ftype} | {fdesc} |")
-        lines += [
-            "",
-            "**示例**:",
-            "",
-            "```json",
-            example,
-            "```",
-            "",
-            "---",
-            "",
-        ]
-        return "\n".join(lines)
-
+        # ================================================================
     def _on_event_rule_clicked(self, index: int) -> None:
         """点击事件规则按钮 → 打开事件规则子窗口（编辑模式）。"""
         if not (0 <= index < len(self._event_rules)):
@@ -5312,6 +4823,18 @@ class SettingsWindow(ThemedWidget):
                 self._event_manager.update_rule(index, result)
             self._load_event_rules()
             self._refresh_event_rules()
+            self._sync_event_signals()
+
+    def _sync_event_signals(self) -> None:
+        """把事件规则同步给正在运行的 MSP 节点（没运行就下次启动生效）。"""
+        try:
+            from msp_bridge import MSPBridge
+
+            count = MSPBridge.refresh_event_signals()
+            if count:
+                logger.info(f"事件信号已同步到 MSP 节点：{count} 条")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"同步事件信号失败（忽略）：{exc}")
 
     def _refresh_status_label(self) -> None:
         """刷新时间表提示标签文字。"""
@@ -7680,7 +7203,7 @@ class SettingsWindow(ThemedWidget):
             btn.style().polish(btn)  # type: ignore
         # 刷新事件系统控件
         if self._event_card is not None:
-            self._event_card.setStyleSheet(self._get_knotlink_card_style())
+            self._event_card.setStyleSheet(self._get_card_style())
         ev_style: str = self._get_event_rule_btn_style()
         for btn in self._event_buttons:
             btn.setStyleSheet(ev_style)
@@ -7961,400 +7484,7 @@ def _dialog_button_style(theme: Optional[ThemeManager]) -> str:
     """
 
 
-# ==================== KnotLink 接口 / 信号详情对话框 ====================
 
-
-class KnotLinkRuleRow(QFrame):
-    """
-    # KnotLinkRuleRow — KnotLink 规则行按钮
-
-    用于 KnotLink 页面接口 / 信号规则表格中的每一行：
-      - 第一行：英文规则名称（Consolas 加粗）+ 标题
-      - 第二行：规则简介（常规样式）
-    整行可点击（悬浮 / 按下高亮），点击后发射 clicked 信号。
-    """
-
-    clicked = Signal()
-
-    def __init__(self, name: str, title: str, intro: str,
-                 theme_manager: ThemeManager,
-                 parent: Optional[QWidget] = None) -> None:
-        """初始化规则行按钮（name=英文名称，title=标题，intro=简介）。"""
-        super().__init__(parent)
-        self._theme: ThemeManager = theme_manager
-        self._hovered: bool = False
-        self._pressed: bool = False
-
-        self.setCursor(Qt.PointingHandCursor)  # type: ignore
-        self.setMinimumHeight(60)
-
-        fc: str = theme_manager.font_color
-
-        lay: QVBoxLayout = QVBoxLayout(self)
-        lay.setContentsMargins(14, 10, 14, 10)
-        lay.setSpacing(2)
-
-        # ---- 第一行：英文名称（加粗）+ 标题 ----
-        line1: QLabel = QLabel()
-        line1.setTextFormat(Qt.RichText)  # type: ignore
-        line1.setStyleSheet("background: transparent;")
-        line1.setText(
-            f'<span style="font-family:Consolas; font-size:11pt; font-weight:bold; '
-            f'color:{fc};">{_html_escape(name)}</span>'
-            f'<span style="font-size:11pt; color:{fc};"> — {_html_escape(title)}</span>'
-        )
-        lay.addWidget(line1)
-
-        # ---- 第二行：简介 ----
-        intro_label: QLabel = QLabel(intro)
-        intro_label.setFont(QFont("Microsoft YaHei", 10))
-        intro_label.setStyleSheet(
-            f"color: {fc}; background: transparent; opacity: 0.7;"
-        )
-        lay.addWidget(intro_label)
-
-        self._apply_style()
-
-    # ================================================================
-    #  鼠标交互
-    # ================================================================
-    def enterEvent(self, event) -> None:  # noqa: ANN001
-        """鼠标进入：显示悬浮高亮。"""
-        self._hovered = True
-        self._apply_style()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event) -> None:  # noqa: ANN001
-        """鼠标离开：恢复默认背景。"""
-        self._hovered = False
-        self._apply_style()
-        super().leaveEvent(event)
-
-    def mousePressEvent(self, event) -> None:  # noqa: ANN001
-        """鼠标按下：显示按下高亮。"""
-        if event.button() == Qt.LeftButton:  # type: ignore
-            self._pressed = True
-            self._apply_style()
-        super().mousePressEvent(event)
-
-    def mouseReleaseEvent(self, event) -> None:  # noqa: ANN001
-        """鼠标松开：在行内松开时发射 clicked 信号。"""
-        if event.button() == Qt.LeftButton and self._pressed:  # type: ignore
-            self._pressed = False
-            self._apply_style()
-            if self.rect().contains(event.position().toPoint()):  # type: ignore
-                self.clicked.emit()
-        super().mouseReleaseEvent(event)
-
-    # ================================================================
-    #  样式
-    # ================================================================
-    def _apply_style(self) -> None:
-        """按主题与交互状态刷新背景样式（无边框）。"""
-        if self._theme.theme == 'darkcolor':
-            bg: str = 'rgba(255,255,255,0.03)'
-            hover_bg: str = 'rgba(255,255,255,0.08)'
-            pressed_bg: str = 'rgba(255,255,255,0.12)'
-        else:
-            bg = 'rgba(0,0,0,0.02)'
-            hover_bg = 'rgba(0,0,0,0.06)'
-            pressed_bg = 'rgba(0,0,0,0.10)'
-
-        cur: str = pressed_bg if self._pressed else (hover_bg if self._hovered else bg)
-        self.setStyleSheet(f"""
-            QFrame {{
-                background-color: {cur};
-                border: none;
-                border-radius: 4px;
-            }}
-        """)
-
-
-class KnotLinkDetailDialog(ThemedDialog):
-    """
-    # KnotLinkDetailDialog — KnotLink 接口 / 信号详情对话框
-
-    点击设置页 KnotLink 标签页中的接口规则或信号规则按钮后弹出。
-    接口规则展示：接口通道、参数、返回值、请求与响应示例；
-    信号规则展示：信号通道、触发时机、载荷字段与广播示例。
-    """
-
-    def __init__(self, item: Dict, is_signal: bool,
-                 theme_manager: Optional[ThemeManager] = None,
-                 parent: Optional[QWidget] = None) -> None:
-        """初始化详情对话框（item 为规则数据，is_signal 标记是否为信号规则）。"""
-        super().__init__(parent)
-        self._theme: Optional[ThemeManager] = theme_manager
-        self._item: Dict = item
-        self._is_signal: bool = is_signal
-
-        self.setWindowTitle("信号详情" if is_signal else "接口详情")
-        self.setWindowFlags(
-            Qt.Window                         # type: ignore
-            | Qt.WindowCloseButtonHint        # type: ignore
-        )
-        self.setModal(True)
-        self.setMinimumSize(560, 400)
-
-        self._setup_ui()
-        logger.info(
-            f"KnotLinkDetailDialog 初始化完成：{item.get('name')}"
-            f"（{'信号' if is_signal else '接口'}）"
-        )
-
-    # ================================================================
-    #  UI 构建
-    # ================================================================
-    def _setup_ui(self) -> None:
-        """构造对话框内容（滚动区域 + 底部关闭按钮）。"""
-        fc: str = self._theme.font_color if self._theme else '#212121'
-        tc: str = self._theme.theme_color if self._theme else '#2196f3'
-        item: Dict = self._item
-        is_signal: bool = self._is_signal
-
-        root: QVBoxLayout = QVBoxLayout(self)
-        root.setContentsMargins(24, 18, 24, 18)
-        root.setSpacing(12)
-
-        # ---- 滚动内容区 ----
-        scroll: QScrollArea = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)  # type: ignore
-        scroll.setStyleSheet("background: transparent; border: none;")
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # type: ignore
-
-        content: QWidget = QWidget()
-        content.setStyleSheet("background: transparent;")
-        lay: QVBoxLayout = QVBoxLayout(content)
-        lay.setContentsMargins(0, 0, 8, 0)
-        lay.setSpacing(10)
-
-        # ---- 名称 ----
-        name_label: QLabel = QLabel(str(item.get('name', '')))
-        name_label.setFont(QFont("Consolas", 17, QFont.Bold))  # type: ignore
-        name_label.setStyleSheet(f"color: {tc}; background: transparent;")
-        name_label.setTextInteractionFlags(Qt.TextSelectableByMouse)  # type: ignore
-        lay.addWidget(name_label)
-
-        # ---- 标题 ----
-        title_label: QLabel = QLabel(str(item.get('title', '')))
-        title_label.setFont(QFont("Microsoft YaHei", 14, QFont.Bold))  # type: ignore
-        title_label.setStyleSheet(f"color: {fc}; background: transparent;")
-        lay.addWidget(title_label)
-
-        # ---- 简介 ----
-        intro_label: QLabel = QLabel(str(item.get('intro', '')))
-        intro_label.setFont(QFont("Microsoft YaHei", 11))
-        intro_label.setWordWrap(True)
-        intro_label.setStyleSheet(f"color: {fc}; background: transparent;")
-        lay.addWidget(intro_label)
-
-        # ---- 通道信息 ----
-        channel: str = (
-            f"信号通道：signal（signal_id = {SIGNAL_ID}）"
-            if is_signal else
-            f"接口通道：openSocket（socket_id = {SOCKET_ID}）"
-        )
-        channel_label: QLabel = QLabel(channel)
-        channel_label.setFont(QFont("Microsoft YaHei", 10))
-        channel_label.setStyleSheet(
-            f"color: {fc}; background: transparent; opacity: 0.6;"
-        )
-        lay.addWidget(channel_label)
-
-        if is_signal:
-            # ---- 触发时机 ----
-            self._add_section_header(lay, "触发时机", tc, fc)
-            trigger_label: QLabel = QLabel(str(item.get('trigger', '')))
-            trigger_label.setFont(QFont("Microsoft YaHei", 11))
-            trigger_label.setWordWrap(True)
-            trigger_label.setStyleSheet(f"color: {fc}; background: transparent;")
-            lay.addWidget(trigger_label)
-
-            # ---- 载荷字段 ----
-            self._add_section_header(lay, "载荷字段", tc, fc)
-            fields: List[Dict] = item.get('fields', []) or []
-            for f in fields:
-                fname: str = str(f.get('name', ''))
-                ftype: str = str(f.get('type', 'string'))
-                fdesc: str = str(f.get('desc', ''))
-                lay.addWidget(self._make_kv_label(fname, ftype, fdesc, tc, fc))
-            if not fields:
-                lay.addWidget(self._make_empty_label("无载荷字段", fc))
-
-            # ---- 广播示例 ----
-            self._add_section_header(lay, "广播示例", tc, fc)
-            lay.addWidget(self._make_code_label(str(item.get('example', ''))))
-        else:
-            # ---- 参数 ----
-            self._add_section_header(lay, "参数", tc, fc)
-            params: List[Dict] = item.get('params', []) or []
-            for p in params:
-                pname: str = str(p.get('name', ''))
-                ptype: str = str(p.get('type', 'string'))
-                required: bool = bool(p.get('required', False))
-                pdesc: str = str(p.get('desc', ''))
-                meta: str = f"{ptype} · {'必填' if required else '可选'}"
-                lay.addWidget(self._make_kv_label(pname, meta, pdesc, tc, fc))
-            if not params:
-                lay.addWidget(self._make_empty_label("该接口无需参数", fc))
-
-            # ---- 返回值 ----
-            self._add_section_header(lay, "返回值", tc, fc)
-            returns: List[Dict] = item.get('returns', []) or []
-            for r in returns:
-                rname: str = str(r.get('name', ''))
-                rtype: str = str(r.get('type', 'string'))
-                rdesc: str = str(r.get('desc', ''))
-                lay.addWidget(self._make_kv_label(rname, rtype, rdesc, tc, fc))
-            if not returns:
-                lay.addWidget(self._make_empty_label("无返回值", fc))
-
-            # ---- 请求示例 / 响应示例 ----
-            self._add_section_header(lay, "请求示例", tc, fc)
-            lay.addWidget(self._make_code_label(str(item.get('req_example', ''))))
-            self._add_section_header(lay, "响应示例", tc, fc)
-            lay.addWidget(self._make_code_label(str(item.get('resp_example', ''))))
-
-        scroll.setWidget(content)
-        root.addWidget(scroll, 1)
-
-        # ---- 底部关闭按钮 ----
-        btn_row: QHBoxLayout = QHBoxLayout()
-        btn_row.addStretch()
-        close_btn: QPushButton = QPushButton("关闭")
-        close_btn.setFont(QFont("Microsoft YaHei", 11))
-        close_btn.setCursor(Qt.PointingHandCursor)  # type: ignore
-        close_btn.setMinimumHeight(34)
-        close_btn.setMinimumWidth(90)
-        close_btn.setStyleSheet(self._dialog_button_style())
-        close_btn.clicked.connect(self.accept)
-        btn_row.addWidget(close_btn)
-        root.addLayout(btn_row)
-
-    # ================================================================
-    #  辅助构建
-    # ================================================================
-    def _add_section_header(self, lay: QVBoxLayout, text: str,
-                            tc: str, fc: str) -> None:
-        """添加小节标题与分隔细线。"""
-        header: QLabel = QLabel(text)
-        header.setFont(QFont("Microsoft YaHei", 12, QFont.Bold))  # type: ignore
-        header.setStyleSheet(f"color: {fc}; background: transparent;")
-        header.setContentsMargins(0, 6, 0, 0)
-        lay.addWidget(header)
-
-        line: QFrame = QFrame()
-        line.setFrameShape(QFrame.HLine)  # type: ignore
-        border: str = self._theme.border_color if self._theme else 'rgba(0,0,0,0.08)'
-        line.setStyleSheet(
-            f"border: none; border-top: 1px solid {border}; background: transparent;"
-        )
-        lay.addWidget(line)
-
-    def _make_kv_label(self, key: str, meta: str, desc: str,
-                       tc: str, fc: str) -> QLabel:
-        """构造字段行标签：键名（等宽、主题色）+ 类型 + 说明。"""
-        label: QLabel = QLabel()
-        label.setFont(QFont("Microsoft YaHei", 10))
-        label.setWordWrap(True)
-        label.setTextFormat(Qt.RichText)  # type: ignore
-        label.setText(
-            f'<span style="font-family:Consolas; font-size:10pt; color:{tc};">'
-            f'{_html_escape(key)}</span>'
-            f'<span style="color:{fc};">&nbsp;&nbsp;{_html_escape(meta)}</span><br/>'
-            f'<span style="color:{fc};">{_html_escape(desc)}</span>'
-        )
-        label.setStyleSheet("background: transparent;")
-        return label
-
-    def _make_empty_label(self, text: str, fc: str) -> QLabel:
-        """构造"无内容"占位标签。"""
-        label: QLabel = QLabel(text)
-        label.setFont(QFont("Microsoft YaHei", 10))
-        label.setStyleSheet(f"color: {fc}; background: transparent; opacity: 0.5;")
-        return label
-
-    def _make_code_label(self, text: str) -> QLabel:
-        """构造代码示例标签（等宽字体 + 底色方框）。"""
-        fc: str = self._theme.font_color if self._theme else '#212121'
-        if self._theme is not None and self._theme.theme == 'darkcolor':
-            bg: str = 'rgba(255,255,255,0.05)'
-            border: str = 'rgba(255,255,255,0.10)'
-        else:
-            bg = 'rgba(0,0,0,0.04)'
-            border = 'rgba(0,0,0,0.08)'
-
-        label: QLabel = QLabel(text)
-        label.setFont(QFont("Consolas", 10))
-        label.setWordWrap(True)
-        label.setTextInteractionFlags(Qt.TextSelectableByMouse)  # type: ignore
-        label.setStyleSheet(
-            f"color: {fc}; background-color: {bg}; border: 1px solid {border};"
-            f"border-radius: 6px; padding: 10px 12px;"
-        )
-        return label
-
-    def _dialog_button_style(self) -> str:
-        """返回对话框底部按钮样式（柔和灰色）。"""
-        return _dialog_button_style(self._theme)
-
-
-# ==================== KnotLink 占位子窗口（功能开发中） ====================
-
-
-class KnotLinkPlaceholderDialog(ThemedDialog):
-    """
-    # KnotLinkPlaceholderDialog — KnotLink 占位子窗口
-
-    用于规则「编辑」按钮：
-    当前仅提示功能正在开发中（标题与提示文字可定制）。
-    """
-
-    def __init__(self, title: str, message: str, theme_manager: ThemeManager,
-                 parent: Optional[QWidget] = None) -> None:
-        """初始化占位子窗口（title 为窗口标题，message 为居中提示文字）。"""
-        super().__init__(parent)
-        self._theme: ThemeManager = theme_manager  # type: ignore
-
-        self.setWindowTitle(title)
-        self.setWindowFlags(
-            Qt.Window                         # type: ignore
-            | Qt.WindowCloseButtonHint        # type: ignore
-        )
-        self.setModal(True)
-        self.setFixedSize(380, 220)
-
-        self._setup_ui(message)
-        logger.info(f"KnotLinkPlaceholderDialog 初始化完成：{title}（占位）")
-
-    def _setup_ui(self, message: str) -> None:
-        """构造对话框内容（居中提示 + 底部关闭按钮）。"""
-        fc: str = self._theme.font_color
-
-        layout: QVBoxLayout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 20)
-        layout.setSpacing(12)
-
-        layout.addStretch()
-        hint: QLabel = QLabel(message)
-        hint.setFont(QFont("Microsoft YaHei", 14))
-        hint.setAlignment(Qt.AlignCenter)  # type: ignore
-        hint.setStyleSheet(f"color: {fc}; background: transparent;")
-        layout.addWidget(hint)
-        layout.addStretch()
-
-        btn_row: QHBoxLayout = QHBoxLayout()
-        btn_row.addStretch()
-        close_btn: QPushButton = QPushButton("关闭")
-        close_btn.setFont(QFont("Microsoft YaHei", 11))
-        close_btn.setCursor(Qt.PointingHandCursor)  # type: ignore
-        close_btn.setMinimumHeight(32)
-        close_btn.setMinimumWidth(88)
-        close_btn.setStyleSheet(_dialog_button_style(self._theme))
-        close_btn.clicked.connect(self.accept)
-        btn_row.addWidget(close_btn)
-        layout.addLayout(btn_row)
 
 
 # ==================== 时间表条目编辑对话框 ====================
@@ -10640,8 +9770,8 @@ class EventRuleDialog(ThemedDialog):
       - 时间（时/分滚轮）
       - 编辑模式下提供「删除事件」按钮
 
-    确认后（新建模式）除写入事件规则外，还会按 KnotLink 信号规则
-    把新信号写入 Config/knotlink/signals.json，并刷新信号列表。
+    确认后（新建模式）除写入事件规则外，还会把该规则同步到 MSP 节点，
+    作为 schedule.event.* 信号对外广播。
 
     ★ 「单周 / 双周」具体落在哪几周，由设置页「基础设置 → 单双周校准」
       卡片统一校准（写入主配置文件 week_parity / week_parity_date），
@@ -11335,7 +10465,7 @@ class EventRuleDialog(ThemedDialog):
             QMessageBox.warning(
                 self, "信号变量为空",
                 "请输入或等待自动生成信号变量名（英文）。\n"
-                "信号变量将作为 KnotLink 信号规则写入信号列表。",
+                "信号变量将作为 MSP 信号路径使用（schedule.event.<变量名>）。",
             )
             return
         logger.info("EventRuleDialog 确认")

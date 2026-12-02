@@ -44,7 +44,6 @@ from schedule_time import TimeWindow, FullscreenTimeWindow, ExamFullscreenWindow
 from schedule_frontend import ScheduleMainWindow
 from schedule_backend import TimeManager, ScheduleBackend, WindowHelper, LogManager
 from schedule_translate import TranslationMonitor
-from knotlink_bridge import KnotLinkBridge
 from msp_bridge import MSPBridge
 from app_paths import app_root, is_frozen
 from schedule_updater import UpdateWorker, is_newer
@@ -562,28 +561,11 @@ def main() -> None:
     QTimer.singleShot(0, _init_autostart)
 
     # ================================================================
-    #  第6.5步：延迟初始化 KnotLink 桥接（窗口内容显示后再进行）
-    # ================================================================
-    logger.info("KnotLink 桥接已安排，将在窗口内容显示后初始化...")
-
-    def _init_knotlink() -> None:
-        """窗口内容显示后初始化 KnotLink 桥接，避免阻塞启动流程。"""
-        logger.info("正在初始化 KnotLink 桥接...")
-        KnotLinkBridge.setup(
-            time_manager=time_manager,
-            schedule_data=schedule_data,
-            main_window=main_window,
-            debug_config=debug_config,
-        )
-        logger.info("KnotLink 桥接初始化完成")
-
-    QTimer.singleShot(0, _init_knotlink)
-
-    # ================================================================
     #  第6.6步：延迟初始化 MSP 桥接（课表节点随程序一起启动）
     #  ★ 课表在这里同时成为 MSP 网络里的「功能提供方」和「信号发出方」：
     #      接口 3 个：get-lesson-state / get-today-schedule / swap-course
     #      信号 2 个：schedule.class.start / schedule.class.end
+    #      事件规则：每条规则对外发 schedule.event.<变量名>
     #    上下课信号的触发时间取自程序**当前正在使用的那一份时间表**
     #    （由 Display_Rules 按日期解析得到），不硬编码。
     #  ★ MSP SDK 是可选依赖：未安装时 msp_bridge 内部静默降级，
@@ -618,15 +600,8 @@ def main() -> None:
     logger.info(f"事件循环已退出（exit_code={exit_code}），程序结束")
 
     # ================================================================
-    #  第9步：收尾 — 断开 KnotLink 连接并结束后台重连线程
-    #  ★ 事件循环退出后必须显式收尾：后台连接线程仍是活的，
-    #    且 SDK 的 socket 需要 disconnect() 才会正常关闭。
+    #  第9步：收尾 — 关闭 MSP 节点
     # ================================================================
-    try:
-        KnotLinkBridge.teardown()
-    except Exception as e:  # noqa: BLE001
-        logger.warning(f"KnotLink 桥接清理失败（忽略）：{e}")
-
     # ---- 收尾：关闭 MSP 节点（撤销声明文件、断开所有连接）----
     #  ★ MSP 0.1.0 的节点 stop 后不可再次 start（心跳线程不会复活），
     #    所以这里是进程退出前的一次性收尾。
