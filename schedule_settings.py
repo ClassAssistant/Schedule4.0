@@ -2031,8 +2031,35 @@ class SettingsWindow(ThemedWidget):
         scroll: QScrollArea = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)  # type: ignore
-        scroll.setStyleSheet("background: transparent; border: none;")
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # type: ignore
+        # 滚动条样式与「课表编辑」页保持一致：8px 细条、圆角、无箭头
+        scroll.setStyleSheet("""
+            QScrollArea {
+                background: transparent;
+                border: none;
+            }
+            QScrollBar:vertical {
+                background: transparent;
+                width: 8px;
+                margin: 0;
+            }
+            QScrollBar::handle:vertical {
+                background: rgba(128, 128, 128, 0.3);
+                border-radius: 4px;
+                min-height: 30px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: rgba(128, 128, 128, 0.5);
+            }
+            QScrollBar::add-line:vertical,
+            QScrollBar::sub-line:vertical {
+                height: 0px;
+            }
+            QScrollBar::add-page:vertical,
+            QScrollBar::sub-page:vertical {
+                background: transparent;
+            }
+        """)
 
         inner: QWidget = QWidget()
         inner.setStyleSheet("background: transparent;")
@@ -2083,7 +2110,8 @@ class SettingsWindow(ThemedWidget):
 
         scroll.setWidget(inner)
         layout.addWidget(scroll)
-        QScroller.grabGesture(scroll, QScroller.LeftMouseButtonGesture)  # type: ignore
+        QScroller.grabGesture(
+            scroll.viewport(), QScroller.LeftMouseButtonGesture)  # type: ignore
         return page
 
     def _build_msp_node_card(self, st: Dict) -> QFrame:
