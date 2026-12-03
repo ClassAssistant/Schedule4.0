@@ -4,7 +4,9 @@
 >
 > - 入口 `main.py`；`plugin.json` 里 `parentPid: false`，因为课表自己接管主循环、不认 `--parent-pid`；
 > - 设置类型是 `native`：点「设置」= 直接把课表程序拉起来，用它自己的窗口改设置，**不再嵌 HTML**；
-> - MSP 节点 `schedule4` 注册到**启动器的** `.msp/nodes/`（`msp_bridge.py` 里改成走 `msp_paths`）；
+> - MSP 数据全部跟着启动器走：节点声明在**启动器的** `.msp/nodes/`，
+>   工具 / 信号清单与开关在 **`<启动器>/.msp/schedule/`**（`catalog.json` / `settings.json`）；
+>   不在启动器里运行时（直接启动课表）改用课表自己的 `.msp/`（见 `msp_storage.py`）；
 > - 只带了运行必需的文件：`*.py` + `Config/` + `images/Icons/`；
 >   `images/FullScreenBackgrounds/`（127 MB 背景图）**没有带**，缺失时会自动回退纯色背景；
 > - 课表自带的「开机自启动」已关掉（`Config/schedule_config.ini` 里 `autostart = false`），

@@ -60,6 +60,8 @@ from typing import Annotated, Any, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QObject, Signal
 
+import msp_storage
+
 logger: logging.Logger = logging.getLogger('msp_bridge')
 
 # ================================================================
@@ -132,13 +134,15 @@ def _read_declaration() -> Optional[Dict[str, Any]]:
     except (OSError, ValueError):
         return None
 
-SETTINGS_PATH: Path = Path(__file__).resolve().parent / 'Config' / 'msp.json'
+def _settings_path() -> Path:
+    """MSP 开关配置：启动器里放 <启动器>/.msp/schedule/，独立运行放课表自己的 .msp/。"""
+    return msp_storage.settings_path()
 
 
 def load_settings() -> Dict[str, Any]:
     """读取 MSP 开关配置；缺失时按默认（启用）处理。"""
     try:
-        data = json.loads(SETTINGS_PATH.read_text(encoding='utf-8-sig'))
+        data = json.loads(_settings_path().read_text(encoding='utf-8-sig'))
         if isinstance(data, dict):
             return data
     except (OSError, ValueError):
@@ -150,8 +154,9 @@ def save_settings(data: Dict[str, Any]) -> bool:
     """写回 MSP 配置（只保留我们认识的键）。"""
     payload = {'enabled': bool(data.get('enabled', True))}
     try:
-        SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        SETTINGS_PATH.write_text(
+        path = _settings_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
             json.dumps(payload, ensure_ascii=False, indent=4) + '\n',
             encoding='utf-8')
         return True
@@ -172,38 +177,17 @@ def set_msp_enabled(flag: bool) -> bool:
 
 def _launcher_root() -> Optional[Path]:
     """若课表跑在课堂助手启动器的插件目录里，返回启动器根目录。"""
-    try:
-        base = Path(__file__).resolve().parents[2]
-    except IndexError:
-        return None
-    # 启动器根目录的特征：有 msp_paths.py（节点目录的唯一约定）
-    if (base / 'msp_paths.py').is_file():
-        return base
-    return None
+    return msp_storage.launcher_root()
 
 
 def _nodes_dir() -> str:
-    """节点声明文件放哪：
+    """节点声明目录：启动器里用启动器的 `.msp/nodes`，独立运行用课表自己的。"""
+    return msp_storage.nodes_dir()
 
-    1. 有课堂助手启动器的环境 → 用启动器的 `<启动器>/.msp/nodes`；
-    2. 独立运行（没有启动器）→ 用课表自己的 `<课表目录>/.msp/nodes`。
-    """
-    launcher = _launcher_root()
-    if launcher is not None:
-        if str(launcher) not in sys.path:
-            sys.path.insert(0, str(launcher))
-        try:
-            from msp_paths import nodes_dir as _dir
-            return _dir()
-        except ImportError:
-            pass
 
-    local = Path(__file__).resolve().parent / '.msp' / 'nodes'
-    try:
-        local.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        pass
-    return str(local)
+def _msp_root() -> Path:
+    """MSP 数据根目录（清单 / 开关 / 节点都在它下面）。"""
+    return msp_storage.msp_root()
 
 
 # ================================================================
@@ -480,6 +464,8 @@ class MSPBridge:
             'endpoint': endpoint,
             'last_seen': last_seen,
             'nodes_dir': _nodes_dir(),
+            'data_dir': str(_msp_root()),
+            'in_launcher': msp_storage.in_launcher(),
             'tools': enabled_tools(catalog),
             'signals': enabled_signals(catalog),
             'allTools': catalog.get('tools', []),

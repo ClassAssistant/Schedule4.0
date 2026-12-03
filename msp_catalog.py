@@ -1,6 +1,6 @@
 """MSP 对外清单 v2：用户可增删改的「工具」和「信号」。
 
-存放：`Config/msp/catalog.json`
+存放：`<启动器>/.msp/schedule/catalog.json`（独立运行时 `<课表>/.msp/catalog.json`）
 
     {
       "schema": 2,
@@ -27,7 +27,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 BASE_DIR: Path = Path(__file__).resolve().parent
-CATALOG_PATH: Path = BASE_DIR / 'Config' / 'msp' / 'catalog.json'
+
+def _catalog_path() -> Path:
+    """清单路径：启动器里放 <启动器>/.msp/schedule/catalog.json，
+    独立运行放课表自己的 .msp/catalog.json（旧位置会自动迁移）。"""
+    from msp_storage import catalog_path
+
+    return catalog_path()
 
 SCHEMA_VERSION: int = 2
 BUNDLE_SCHEMA: str = 'ca-msp-tools/1'
@@ -358,7 +364,7 @@ def _normalize(doc: Any) -> Dict[str, Any]:
 def load_catalog() -> Dict[str, Any]:
     """读清单；文件不存在或坏掉时返回默认值（并补写一份）。"""
     try:
-        raw = json.loads(CATALOG_PATH.read_text(encoding='utf-8-sig'))
+        raw = json.loads(_catalog_path().read_text(encoding='utf-8-sig'))
     except (OSError, ValueError):
         doc = default_catalog()
         save_catalog(doc)
@@ -371,8 +377,9 @@ def load_catalog() -> Dict[str, Any]:
 
 def save_catalog(doc: Dict[str, Any]) -> bool:
     try:
-        CATALOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        CATALOG_PATH.write_text(
+        path = _catalog_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
             json.dumps(_normalize(doc), ensure_ascii=False, indent=4) + '\n',
             encoding='utf-8')
         return True

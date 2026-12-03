@@ -2180,6 +2180,17 @@ class SettingsWindow(ThemedWidget):
         dir_label.setToolTip(nodes_dir)
         box.addWidget(dir_label)
 
+        # 工具 / 信号清单与开关放哪：在启动器里就跟着启动器走
+        data_dir: str = str(st.get('data_dir') or '')
+        if data_dir:
+            where: str = "启动器" if st.get('in_launcher') else "课表自己"
+            data_label: QLabel = QLabel(f"数据目录（{where}）：{data_dir}")
+            data_label.setWordWrap(True)
+            data_label.setFont(QFont("Microsoft YaHei", 10))
+            data_label.setStyleSheet(f"color: {fc}; background: transparent; opacity: 0.7;")
+            data_label.setToolTip(data_dir)
+            box.addWidget(data_label)
+
         switch_row: QHBoxLayout = QHBoxLayout()
         switch_row.setSpacing(10)
         switch_label: QLabel = QLabel("启用 MSP 节点")
@@ -2536,8 +2547,17 @@ class SettingsWindow(ThemedWidget):
         card_layout.addWidget(section_title)
 
         # ---- 分区提示 ----
+        # 清单放哪跟着运行环境走：启动器里在 <启动器>/.msp/schedule，独立运行在课表 .msp
+        try:
+            import msp_storage
+
+            catalog_where = ("启动器目录 .msp/schedule/catalog.json"
+                             if msp_storage.in_launcher()
+                             else "课表目录 .msp/catalog.json")
+        except Exception:  # noqa: BLE001
+            catalog_where = "MSP 数据目录"
         hint: QLabel = QLabel(
-            "新建事件时会自动生成对应信号，写入 MSP 信号目录（Config/msp/catalog.json）；"
+            f"新建事件时会自动生成对应信号，写入 MSP 信号目录（{catalog_where}）；"
             "每一条事件规则只是向外发送特定的信号，并不执行相关操作。"
         )
         hint.setFont(QFont("Microsoft YaHei", 10))
